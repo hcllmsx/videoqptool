@@ -1,4 +1,4 @@
-# 由 hcllmsx-dev-habits skill 生成 · 发布方案：形态 #1（单公开仓 + Assets 直发 + Actions + —）
+# 由 hcllmsx-dev-habits skill 生成 · 发布方案：形态 #3（单公开仓 + 网盘 + Actions + 对象存储）
 name: Release
 
 on:
@@ -9,9 +9,17 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   release:
     runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -27,9 +35,8 @@ jobs:
       - name: Build
         run: npm run build
 
-      - name: Extract version and release notes
+      - name: Validate version and build announcement
         id: notes
-        shell: pwsh
         env:
           TAG: ${{ github.ref_name }}
         run: |
@@ -40,18 +47,66 @@ jobs:
           $esc = [regex]::Escape($ver)
           $pattern = '(?ms)^##\s+\[?v?' + $esc + '\]?.*?\r?\n(.*?)(?=^##\s+|\Z)'
           if ($changelog -match $pattern) { $notes = $matches[1].Trim() } else { throw "CHANGELOG.md 中未找到 ## v$ver" }
-          $finalNotes = (@('### 更新内容', '', $notes.Trim()) -join [Environment]::NewLine)
+          $finalNotes = (@(
+            '### 更新内容',
+            '',
+            $notes,
+            '',
+            '---',
+            '',
+            '### 下载方式请扫描以下二维码',
+            '',
+            '> 抱歉以网盘形式发布，希望这是暂时的。转存至网盘能为我带来一点微薄收益以维持项目更新，感谢理解。指着这个吃饭是不够的，但每周能买一包泡面是可以的。万一如果有多的，那都用来充 TOKEN 啦。',
+            '',
+            '<p align="center">',
+            '  <img src="https://raw.githubusercontent.com/hcllmsx/videoqptool/main/docs/img/quark-videoqptool.svg" width="200" alt="夸克网盘下载二维码" />',
+            '</p>'
+          ) -join [Environment]::NewLine)
           [System.IO.File]::WriteAllText((Join-Path $PWD 'release_notes.txt'), $finalNotes, (New-Object System.Text.UTF8Encoding $false))
           Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$ver"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "artifact=VideoQPTool-v$ver-Setup.exe"
 
-      - name: Create GitHub Release and upload
+      - name: Install rclone
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'rclone.zip'
+          $dir = Join-Path $env:RUNNER_TEMP 'rclone'
+          Invoke-WebRequest -Uri 'https://downloads.rclone.org/rclone-current-windows-amd64.zip' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dir -Force
+          $exe = Get-ChildItem -Path $dir -Recurse -Filter 'rclone.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $exe) { throw 'rclone.exe not found in downloaded archive' }
+          & $exe version
+
+      - name: Publish build to object storage
+        env:
+          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONF_B64 }}
+          RCLONE_TARGET: ${{ secrets.RCLONE_TARGET }}
+          ARTIFACT: ${{ steps.notes.outputs.artifact }}
+        run: |
+          if (-not $env:RCLONE_CONF_B64 -or -not $env:RCLONE_TARGET) {
+            throw '缺少仓库 Secrets：RCLONE_CONF_B64 与 RCLONE_TARGET'
+          }
+          $config = Join-Path $env:RUNNER_TEMP 'rclone.conf'
+          try {
+            [System.IO.File]::WriteAllBytes($config, [Convert]::FromBase64String($env:RCLONE_CONF_B64))
+            $exe = (Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'rclone') -Recurse -Filter 'rclone.exe' | Select-Object -First 1 -ExpandProperty FullName)
+            $src = Join-Path (Join-Path $PWD '.output') $env:ARTIFACT
+            if (-not (Test-Path -LiteralPath $src)) { throw "构建产物不存在：$src" }
+            $dst = "$($env:RCLONE_TARGET.TrimEnd('/'))/$($env:ARTIFACT)"
+            & $exe --config $config copyto $src $dst
+            if ($LASTEXITCODE -ne 0) { throw 'rclone copyto 失败' }
+            & $exe --config $config lsl $dst
+            if ($LASTEXITCODE -ne 0) { throw 'rclone lsl 校验失败' }
+            Write-Host "Staged: $dst"
+          } finally {
+            if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force }
+          }
+
+      - name: Create GitHub Release (announcement only)
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
           name: 视频切片工具 v${{ steps.notes.outputs.version }}
           body_path: release_notes.txt
-          generate_release_notes: false
           draft: false
           prerelease: false
-          files: .output/*.exe
-          fail_on_unmatched_files: true
+          generate_release_notes: false

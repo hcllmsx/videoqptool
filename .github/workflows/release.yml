@@ -24,29 +24,28 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Setup Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: 22
-
-      - name: Install dependencies
-        run: npm ci
-
       - name: Build
-        run: npm run build
+        id: build
+        uses: ./.github/actions/build-release
+        with:
+          platform: windows
+          version_file: VERSION
+          output_dir: .output
+          build_command: 'npm ci; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm run build'
+          node_version: '22'
+          artifact_glob: '*.exe'
 
-      - name: Validate version and build announcement
+      - name: Validate tag and build announcement
         id: notes
         env:
           TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.build.outputs.version }}
         run: |
-          $ver = (Get-Content -Path (Join-Path $PWD 'VERSION') -Raw).Trim()
-          $tagVer = $env:TAG -replace '^v', ''
-          if ($ver -ne $tagVer) { throw "VERSION ($ver) 与 tag ($env:TAG) 不一致" }
+          if ($env:TAG -ne ("v" + $env:VERSION)) { throw "VERSION ($env:VERSION) 与 tag ($env:TAG) 不一致" }
           $changelog = Get-Content -Path (Join-Path $PWD 'CHANGELOG.md') -Raw -Encoding UTF8
-          $esc = [regex]::Escape($ver)
+          $esc = [regex]::Escape($env:VERSION)
           $pattern = '(?ms)^##\s+\[?v?' + $esc + '\]?.*?\r?\n(.*?)(?=^##\s+|\Z)'
-          if ($changelog -match $pattern) { $notes = $matches[1].Trim() } else { throw "CHANGELOG.md 中未找到 ## v$ver" }
+          if ($changelog -match $pattern) { $notes = $matches[1].Trim() } else { throw "CHANGELOG.md 中未找到 ## v$($env:VERSION)" }
           $finalNotes = (@(
             '### 更新内容',
             '',
@@ -63,43 +62,17 @@ jobs:
             '</p>'
           ) -join [Environment]::NewLine)
           [System.IO.File]::WriteAllText((Join-Path $PWD 'release_notes.txt'), $finalNotes, (New-Object System.Text.UTF8Encoding $false))
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$ver"
-          Add-Content -Path $env:GITHUB_OUTPUT -Value "artifact=VideoQPTool-v$ver-Setup.exe"
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$($env:VERSION)"
 
-      - name: Install rclone
-        run: |
-          $zip = Join-Path $env:RUNNER_TEMP 'rclone.zip'
-          $dir = Join-Path $env:RUNNER_TEMP 'rclone'
-          Invoke-WebRequest -Uri 'https://downloads.rclone.org/rclone-current-windows-amd64.zip' -OutFile $zip
-          Expand-Archive -Path $zip -DestinationPath $dir -Force
-          $exe = Get-ChildItem -Path $dir -Recurse -Filter 'rclone.exe' | Select-Object -First 1 -ExpandProperty FullName
-          if (-not $exe) { throw 'rclone.exe not found in downloaded archive' }
-          & $exe version
-
-      - name: Publish build to object storage
-        env:
-          RCLONE_CONF_B64: ${{ secrets.RCLONE_CONF_B64 }}
-          RCLONE_TARGET: ${{ secrets.RCLONE_TARGET }}
-          ARTIFACT: ${{ steps.notes.outputs.artifact }}
-        run: |
-          if (-not $env:RCLONE_CONF_B64 -or -not $env:RCLONE_TARGET) {
-            throw '缺少仓库 Secrets：RCLONE_CONF_B64 与 RCLONE_TARGET'
-          }
-          $config = Join-Path $env:RUNNER_TEMP 'rclone.conf'
-          try {
-            [System.IO.File]::WriteAllBytes($config, [Convert]::FromBase64String($env:RCLONE_CONF_B64))
-            $exe = (Get-ChildItem -Path (Join-Path $env:RUNNER_TEMP 'rclone') -Recurse -Filter 'rclone.exe' | Select-Object -First 1 -ExpandProperty FullName)
-            $src = Join-Path (Join-Path $PWD '.output') $env:ARTIFACT
-            if (-not (Test-Path -LiteralPath $src)) { throw "构建产物不存在：$src" }
-            $dst = "$($env:RCLONE_TARGET.TrimEnd('/'))/$($env:ARTIFACT)"
-            & $exe --config $config copyto $src $dst
-            if ($LASTEXITCODE -ne 0) { throw 'rclone copyto 失败' }
-            & $exe --config $config lsl $dst
-            if ($LASTEXITCODE -ne 0) { throw 'rclone lsl 校验失败' }
-            Write-Host "Staged: $dst"
-          } finally {
-            if (Test-Path -LiteralPath $config) { Remove-Item -LiteralPath $config -Force }
-          }
+      - name: Stage artifacts to object storage
+        uses: ./.github/actions/stage-artifacts
+        with:
+          rclone_conf_b64: ${{ secrets.RCLONE_CONF_B64 }}
+          rclone_target: ${{ secrets.RCLONE_TARGET }}
+          version: ${{ steps.build.outputs.version }}
+          platform: Windows
+          output_dir: .output
+          artifact_glob: '*.exe'
 
       - name: Create GitHub Release (announcement only)
         uses: softprops/action-gh-release@v3

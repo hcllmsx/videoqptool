@@ -1,0 +1,175 @@
+# 由 hcllmsx-dev-habits skill 生成 · 共用取货 / 推桶复合 Action（正式发版与手动自检共用同一份）
+name: Stage artifacts
+description: 按平台把产物推送到对象存储（支持隔离前缀与抽样上传），并用 rclone lsl 确认落地
+
+inputs:
+  rclone_conf_b64:
+    description: rclone.conf 全文的 base64
+    required: false
+    default: ''
+  rclone_target:
+    description: 目标公共前缀（形如 remote:bucket/path）
+    required: true
+  version:
+    description: 当前版本号
+    required: true
+  platform:
+    description: 平台目录名（Windows / Android / Linux / macOS）
+    required: false
+    default: default
+  stage_prefix:
+    description: 插在平台目录之前的隔离前缀（如 _test）；留空则不使用
+    required: false
+    default: ''
+  subdir:
+    description: 追加在平台目录之后的子目录（如 v26.12.29-run12）
+    required: false
+    default: ''
+  sample_only:
+    description: 是否只上传一个抽样文件（true/false）
+    required: false
+    default: 'false'
+  optional:
+    description: 目标未配置时是否跳过而不报错（true/false）；仅手动自检用 true
+    required: false
+    default: 'false'
+  output_dir:
+    description: 产物目录（相对仓库根）
+    required: false
+    default: .output
+  artifact_glob:
+    description: 产物目录顶层参与上传的文件名通配符
+    required: false
+    default: '*'
+  rclone_version:
+    description: rclone 版本
+    required: false
+    default: v1.76.1
+
+runs:
+  using: composite
+  steps:
+    - name: Download rclone
+      id: rclone
+      shell: pwsh
+      env:
+        RCLONE_VERSION: ${{ inputs.rclone_version }}
+      run: |
+        $os = switch ($env:RUNNER_OS) {
+          'Linux' { 'linux' }
+          'Windows' { 'windows' }
+          'macOS' { 'osx' }
+          default { throw "Unsupported runner OS: $env:RUNNER_OS" }
+        }
+        $arch = switch ($env:RUNNER_ARCH) {
+          'X64' { 'amd64' }
+          'ARM64' { 'arm64' }
+          default { throw "Unsupported runner architecture: $env:RUNNER_ARCH" }
+        }
+        $asset = "rclone-$env:RCLONE_VERSION-$os-$arch.zip"
+        $url = "https://downloads.rclone.org/$env:RCLONE_VERSION/$asset"
+        $archive = Join-Path $env:RUNNER_TEMP $asset
+        Invoke-WebRequest -Uri $url -OutFile $archive
+        $extract = Join-Path $env:RUNNER_TEMP 'rclone-bin'
+        if (Test-Path -LiteralPath $extract) {
+          Remove-Item -LiteralPath $extract -Recurse -Force
+        }
+        Expand-Archive -LiteralPath $archive -DestinationPath $extract -Force
+        $binary = Get-ChildItem -LiteralPath $extract -Recurse -File | Where-Object { $_.Name -eq 'rclone' -or $_.Name -eq 'rclone.exe' } | Select-Object -First 1
+        if (-not $binary) {
+          throw "rclone binary was not found inside '$archive'."
+        }
+        "bin=$($binary.FullName)" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        Write-Host "rclone: $($binary.FullName)"
+
+    - name: Write rclone configuration
+      id: config
+      shell: pwsh
+      env:
+        RCLONE_CONF_B64: ${{ inputs.rclone_conf_b64 }}
+        OPTIONAL: ${{ inputs.optional }}
+      run: |
+        if ([string]::IsNullOrWhiteSpace($env:RCLONE_CONF_B64)) {
+          if ($env:OPTIONAL -eq 'true') {
+            Write-Host 'RCLONE_CONF_B64 is not set; object storage staging is skipped.'
+            "skip=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+            return
+          }
+          throw "The RCLONE_CONF_B64 secret is not set."
+        }
+        $bytes = [Convert]::FromBase64String(($env:RCLONE_CONF_B64 -replace '\s', ''))
+        if ($bytes.Length -eq 0) {
+          throw "The decoded rclone configuration is empty."
+        }
+        $config = Join-Path $env:RUNNER_TEMP 'rclone.conf'
+        [System.IO.File]::WriteAllBytes($config, $bytes)
+        if ($env:RUNNER_OS -ne 'Windows') {
+          & chmod 600 $config
+        }
+        "skip=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        Write-Host "rclone.conf written to '$config'."
+
+    - name: Upload artifacts
+      if: steps.config.outputs.skip != 'true'
+      shell: pwsh
+      env:
+        RCLONE_BIN: ${{ steps.rclone.outputs.bin }}
+        RCLONE_TARGET: ${{ inputs.rclone_target }}
+        PLATFORM: ${{ inputs.platform }}
+        STAGE_PREFIX: ${{ inputs.stage_prefix }}
+        SUBDIR: ${{ inputs.subdir }}
+        SAMPLE_ONLY: ${{ inputs.sample_only }}
+        OUTPUT_DIR: ${{ inputs.output_dir }}
+        ARTIFACT_GLOB: ${{ inputs.artifact_glob }}
+      run: |
+        $config = Join-Path $env:RUNNER_TEMP 'rclone.conf'
+        $base = $env:RCLONE_TARGET.TrimEnd('/')
+        if (-not [string]::IsNullOrWhiteSpace($env:STAGE_PREFIX)) {
+          $base = "$base/$($env:STAGE_PREFIX.Trim('/'))"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:PLATFORM)) {
+          $base = "$base/$($env:PLATFORM.Trim('/'))"
+        }
+        if (-not [string]::IsNullOrWhiteSpace($env:SUBDIR)) {
+          $base = "$base/$($env:SUBDIR.Trim('/'))"
+        }
+        $dir = Join-Path $env:GITHUB_WORKSPACE $env:OUTPUT_DIR
+        if (-not (Test-Path -LiteralPath $dir)) {
+          throw "The output directory '$env:OUTPUT_DIR' does not exist."
+        }
+        $files = @(Get-ChildItem -LiteralPath $dir -File | Where-Object {
+          $_.Name -notlike '.*' -and ($_.Name -like $env:ARTIFACT_GLOB -or $_.Name -like ($env:ARTIFACT_GLOB + '.sha256'))
+        })
+        if ($files.Count -eq 0) {
+          throw "There is nothing matching '$env:ARTIFACT_GLOB' to upload in '$env:OUTPUT_DIR'."
+        }
+        if ($env:SAMPLE_ONLY -eq 'true') {
+          $sample = $files | Where-Object { $_.Name -like '*.sha256' } | Select-Object -First 1
+          if (-not $sample) {
+            $sample = $files | Select-Object -First 1
+          }
+          $files = @($sample)
+          Write-Host "Sample upload only: $($files[0].Name)"
+        }
+        foreach ($file in $files) {
+          $target = "$base/$($file.Name)"
+          & $env:RCLONE_BIN --config $config copyto $file.FullName $target
+          if ($LASTEXITCODE -ne 0) {
+            throw "rclone copyto failed for '$($file.Name)'."
+          }
+          & $env:RCLONE_BIN --config $config lsl $target
+          if ($LASTEXITCODE -ne 0) {
+            throw "rclone lsl could not confirm '$target'."
+          }
+          Write-Host "Staged: $target"
+        }
+
+    - name: Remove rclone configuration
+      if: always()
+      shell: pwsh
+      run: |
+        $config = Join-Path $env:RUNNER_TEMP 'rclone.conf'
+        if (Test-Path -LiteralPath $config) {
+          Remove-Item -LiteralPath $config -Force
+        }
+        Write-Host 'rclone.conf removed.'

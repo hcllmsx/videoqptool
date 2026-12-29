@@ -1,0 +1,72 @@
+# 由 hcllmsx-dev-habits skill 生成 · 手动构建自检（形态 #3，仅 workflow_dispatch）
+name: Test Build (manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      platform:
+        description: 要自检的平台（all = 全部）
+        type: choice
+        default: all
+        options:
+          - all
+          - windows
+      upload_to_bucket:
+        description: 是否抽样推送一个文件到对象存储的 _test 目录
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-build-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-windows:
+    name: windows
+    if: inputs.platform == 'all' || inputs.platform == 'windows'
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Build
+        id: build
+        uses: ./.github/actions/build-release
+        with:
+          platform: windows
+          version_file: VERSION
+          output_dir: .output
+          build_command: 'npm ci; if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }; npm run build'
+          node_version: '22'
+          artifact_glob: '*.exe'
+
+      - name: Upload test artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-build-windows-v${{ steps.build.outputs.version }}-run${{ github.run_number }}
+          path: |
+            .output/*.exe
+            .output/*.sha256
+          retention-days: 7
+          overwrite: true
+
+      - name: Stage sample to object storage
+        if: inputs.upload_to_bucket
+        uses: ./.github/actions/stage-artifacts
+        with:
+          rclone_conf_b64: ${{ secrets.RCLONE_CONF_B64 }}
+          rclone_target: ${{ secrets.RCLONE_TARGET }}
+          version: ${{ steps.build.outputs.version }}
+          platform: Windows
+          stage_prefix: _test
+          subdir: v${{ steps.build.outputs.version }}-run${{ github.run_number }}
+          sample_only: 'true'
+          optional: 'true'
+          output_dir: .output
+          artifact_glob: '*.exe'

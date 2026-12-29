@@ -1,0 +1,119 @@
+# 由 hcllmsx-dev-habits skill 生成 · 共用构建复合 Action（正式发版与手动自检共用同一份）
+name: Build release
+description: 校验 VERSION、安装 Node 工具链、执行构建、生成并校验 SHA-256
+
+inputs:
+  platform:
+    description: 平台标识（用于日志与产物分组）
+    required: false
+    default: default
+  version_file:
+    description: 版本号文件（相对仓库根）
+    required: false
+    default: VERSION
+  output_dir:
+    description: 产物目录（相对仓库根）
+    required: false
+    default: .output
+  build_command:
+    description: 构建命令（仓库内常量，不接受外部输入）
+    required: true
+  calver:
+    description: 是否强制 CalVer 格式校验（true/false）
+    required: false
+    default: 'true'
+  node_version:
+    description: Node.js 版本；留空则不安装
+    required: false
+    default: ''
+  artifact_glob:
+    description: 产物目录顶层参与校验的文件名通配符
+    required: false
+    default: '*'
+
+outputs:
+  version:
+    description: 当前版本号
+    value: ${{ steps.version.outputs.version }}
+
+runs:
+  using: composite
+  steps:
+    - name: Read and validate VERSION
+      id: version
+      shell: pwsh
+      env:
+        VERSION_FILE: ${{ inputs.version_file }}
+        CALVER: ${{ inputs.calver }}
+      run: |
+        if (-not (Test-Path -LiteralPath $env:VERSION_FILE)) {
+          throw "Version file '$env:VERSION_FILE' was not found in the repository root."
+        }
+        $version = (Get-Content -Raw -LiteralPath $env:VERSION_FILE).Trim()
+        if ([string]::IsNullOrWhiteSpace($version)) {
+          throw "Version file '$env:VERSION_FILE' is empty."
+        }
+        if ($env:CALVER -eq 'true' -and $version -notmatch '^\d{2}\.(?:1[0-2]|[1-9])\.(?:3[01]|[12]\d|[1-9])$') {
+          throw "VERSION '$version' must be an unpadded three-segment CalVer such as 26.12.29."
+        }
+        "version=$version" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
+        Write-Host "VERSION = $version"
+
+    - name: Setup Node.js
+      if: inputs.node_version != ''
+      uses: actions/setup-node@v7
+      with:
+        node-version: ${{ inputs.node_version }}
+
+    - name: Build
+      shell: pwsh
+      env:
+        BUILD_COMMAND: ${{ inputs.build_command }}
+        PLATFORM: ${{ inputs.platform }}
+      run: |
+        Write-Host "Platform: $env:PLATFORM"
+        Write-Host "Command: $env:BUILD_COMMAND"
+        pwsh -NoProfile -NonInteractive -Command $env:BUILD_COMMAND
+        if ($LASTEXITCODE -ne 0) {
+          throw "The build command failed with exit code $LASTEXITCODE."
+        }
+
+    - name: Generate and verify SHA-256
+      shell: pwsh
+      env:
+        OUTPUT_DIR: ${{ inputs.output_dir }}
+        ARTIFACT_GLOB: ${{ inputs.artifact_glob }}
+      run: |
+        $dir = Join-Path $env:GITHUB_WORKSPACE $env:OUTPUT_DIR
+        if (-not (Test-Path -LiteralPath $dir)) {
+          throw "The build did not produce the output directory '$env:OUTPUT_DIR'."
+        }
+        $artifacts = @(Get-ChildItem -LiteralPath $dir -File | Where-Object {
+          $_.Extension -ne '.sha256' -and $_.Name -notlike '.*' -and $_.Name -like $env:ARTIFACT_GLOB
+        })
+        if ($artifacts.Count -eq 0) {
+          throw "No artifacts matching '$env:ARTIFACT_GLOB' were found in '$env:OUTPUT_DIR'."
+        }
+        $utf8 = New-Object System.Text.UTF8Encoding -ArgumentList $false
+        foreach ($artifact in $artifacts) {
+          $sidecar = "$($artifact.FullName).sha256"
+          if (-not (Test-Path -LiteralPath $sidecar)) {
+            $hash = (Get-FileHash -LiteralPath $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            [System.IO.File]::WriteAllText($sidecar, "$hash  $($artifact.Name)`n", $utf8)
+          }
+        }
+        $sidecars = @(Get-ChildItem -LiteralPath $dir -File -Filter '*.sha256' | Where-Object {
+          $_.Name -like ($env:ARTIFACT_GLOB + '.sha256')
+        })
+        foreach ($sidecar in $sidecars) {
+          $expected = ((Get-Content -Raw -LiteralPath $sidecar.FullName).Trim() -split '\s+')[0].ToLowerInvariant()
+          $target = $sidecar.FullName.Substring(0, $sidecar.FullName.Length - '.sha256'.Length)
+          if (-not (Test-Path -LiteralPath $target)) {
+            throw "The checksum file '$($sidecar.Name)' has no matching artifact."
+          }
+          $actual = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) {
+            throw "The SHA-256 of '$([System.IO.Path]::GetFileName($target))' does not match '$($sidecar.Name)'."
+          }
+        }
+        Write-Host "Verified $($sidecars.Count) checksum file(s) under '$env:OUTPUT_DIR'."

@@ -9,9 +9,15 @@
     let pollingTimers = {};   // taskId -> intervalId
     let uploadProgressTimeout; // 上传进度条消失定时器
     let presetsCache = {};    // 预设缓存
-    let completedTaskFiles = {}; // taskId -> {filename, originalname} 已完成任务的文件信息
+    let completedTaskFiles = {}; // taskId -> {filename, originalname, sourcePath} 已完成任务的文件信息
     let loadedPresetName = '';   // 当前加载 of the 预设名称
     let needsFfmpegAlert = false; // 是否需要弹出 ffmpeg 缺失提醒
+
+    // ── Electron 原生能力 & 目录配置 ─────────
+    const nativeBridge = window.videoqptool || null;
+    const IS_ELECTRON = !!(nativeBridge && nativeBridge.isElectron);
+    let dirConfig = { queueDir: '', outputDir: '', installDir: '', dataDir: '' };
+    let lastLocalFiles = [];  // 最近一次列出的本地/队列目录文件
 
     // ── 音频资源 ─────────────────────────────
     const completedAudio = new Audio('src/completed.mp3');
@@ -87,6 +93,7 @@
     const savePresetBtn = $('#savePresetBtn');
     const deletePresetBtn = $('#deletePresetBtn');
     const autoShutdownCb = $('#autoShutdown');
+    const uploadHint = $('#uploadHint');
     let isConvertingBatch = false;
 
     // ── 模态弹窗统一收口（防拖选误关 / 背景滚动锁定 / 交互隔离）──
@@ -168,6 +175,8 @@
 
     function init() {
         setupScrollbarAutoHide();
+        setupSystemSettingsButton();
+        loadDirConfig();
         checkFfmpegStatus();
         setupUpload();
         setupLocalFiles();
@@ -188,6 +197,40 @@
                 if (span) span.textContent = data.version;
             }
         } catch (e) { /* 接口不可用时保持默认显示，忽略 */ }
+    }
+
+    // ── 系统设置入口（独立页面）与目录配置同步 ──
+    function setupSystemSettingsButton() {
+        const btn = $('#systemSettingsBtn');
+        if (btn) {
+            btn.addEventListener('click', () => {
+                const win = window.open('/settings.html', '_blank', 'width=760,height=640');
+                if (!win) {
+                    // 浏览器拦截弹窗时直接跳转
+                    window.location.href = '/settings.html';
+                }
+            });
+        }
+
+        // 系统设置页保存后刷新主页面的目录配置与文件列表
+        window.addEventListener('storage', (e) => {
+            if (e.key === 'vqt_dir_config_updated') loadDirConfig();
+        });
+        window.addEventListener('focus', () => loadDirConfig());
+    }
+
+    async function loadDirConfig() {
+        try {
+            const res = await fetch('/api/config');
+            if (!res.ok) return;
+            dirConfig = await res.json();
+            if (uploadHint) {
+                uploadHint.textContent = IS_ELECTRON
+                    ? '或点击选择文件（直接引用原文件，不复制）'
+                    : '或点击选择文件（浏览器模式将上传到 uploads 目录）';
+            }
+            if (typeof loadLocalFiles === 'function') loadLocalFiles();
+        } catch (e) { /* 忽略 */ }
     }
 
     // ── 检查 ffmpeg ──────────────────────────
@@ -218,7 +261,9 @@
             }
         } catch {
             const dot = ffmpegStatus.querySelector('.status-dot');
+            const text = ffmpegStatus.querySelector('.status-text');
             dot.classList.add('error');
+            text.textContent = 'ffmpeg 状态获取失败';
         }
     }
 
@@ -336,12 +381,19 @@
         setModalOpen(overlay.id, true);
     }
 
-    // ── 上传功能 ─────────────────────────────
+    // ── 上传 / 原生选文件 ─────────────────────
     function setupUpload() {
-        // 点击上传
-        uploadZone.addEventListener('click', () => fileInput.click());
+        // 点击上传：桌面版直接用原生对话框获取绝对路径，不复制视频文件
+        uploadZone.addEventListener('click', async () => {
+            if (IS_ELECTRON) {
+                const paths = await nativeBridge.selectVideoFiles(dirConfig.queueDir || undefined);
+                if (paths && paths.length) await addReadyFromPaths(paths);
+                return;
+            }
+            fileInput.click();
+        });
 
-        // 文件选择
+        // 文件选择（浏览器模式兜底）
         fileInput.addEventListener('change', async (e) => {
             if (e.target.files.length) {
                 // 先拷贝 FileList，因为重置 fileInput.value 会清空原始引用
@@ -361,13 +413,74 @@
             uploadZone.classList.remove('dragover');
         });
 
-        uploadZone.addEventListener('drop', (e) => {
+        uploadZone.addEventListener('drop', async (e) => {
             e.preventDefault();
             uploadZone.classList.remove('dragover');
-            if (e.dataTransfer.files.length) {
-                handleFiles(e.dataTransfer.files);
+            if (!e.dataTransfer.files.length) return;
+            const files = Array.from(e.dataTransfer.files);
+            const fallbackFiles = [];
+            if (IS_ELECTRON) {
+                const paths = [];
+                for (const f of files) {
+                    const p = nativeBridge.getPathForFile(f);
+                    if (p) paths.push(p);
+                    else fallbackFiles.push(f);
+                }
+                if (paths.length) await addReadyFromPaths(paths);
+            } else {
+                fallbackFiles.push(...files);
             }
+            if (fallbackFiles.length) await handleFiles(fallbackFiles);
         });
+    }
+
+    function baseNameOf(p) {
+        const normalized = String(p || '').replace(/\\/g, '/');
+        return normalized.split('/').pop() || normalized;
+    }
+
+    function pathEquals(a, b) {
+        return String(a || '').toLowerCase() === String(b || '').toLowerCase();
+    }
+
+    // 桌面版：直接引用原路径加入待转换列表，不做任何文件复制
+    async function addReadyFromPaths(paths, silent = false) {
+        let added = 0;
+        for (const p of paths) {
+            const name = baseNameOf(p);
+            if (!isVideoExtension(name)) {
+                if (!silent) showToast(`"${name}" 不是视频文件已跳过`, 'error');
+                continue;
+            }
+            if (readyFiles.some(rf => rf.sourcePath && pathEquals(rf.sourcePath, p))) {
+                if (!silent) showToast(`"${name}" 已在待转换列表中，无需重复添加`, 'info', false);
+                continue;
+            }
+            const tempId = 'ready_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
+            readyFiles.push({
+                sourcePath: p,
+                filename: name,
+                originalname: name,
+                size: 0,
+                tempId,
+                presetName: '__current__',
+                segmentPrefix: ''
+            });
+            renderTask({
+                id: tempId,
+                filename: name,
+                status: 'ready',
+                progress: 0,
+                elapsed: 0
+            });
+            added++;
+        }
+        if (added) {
+            renderReadyFilesState();
+            if (localFilesSelect) localFilesSelect.value = '';
+            if (!silent) showToast(`已加入 ${added} 个视频到待转换列表（不复制原文件）`, 'success', false);
+        }
+        return added;
     }
 
     async function handleFiles(files) {
@@ -491,7 +604,7 @@
         return exts.some(ext => name.toLowerCase().endsWith(ext));
     }
 
-    // ── 本地文件选择 ─────────────────────────
+    // ── 本地文件 / 队列目录选择 ───────────────
     function setupLocalFiles() {
         if (!localFilesSelect || !refreshLocalFilesBtn) return;
 
@@ -502,11 +615,36 @@
             loadLocalFiles();
         });
 
+        const addAllBtn = document.getElementById('addAllQueueFilesBtn');
+        if (addAllBtn) {
+            addAllBtn.addEventListener('click', async () => {
+                if (!dirConfig.queueDir || !lastLocalFiles.length) {
+                    showToast('队列目录中没有可加入的视频', 'info', false);
+                    return;
+                }
+                const added = await addReadyFromPaths(lastLocalFiles.map(f => f.sourcePath), true);
+                if (added > 0) {
+                    showToast(`已将 ${added} 个视频加入待转换列表（不复制原文件）`, 'success', false);
+                } else {
+                    showToast('队列目录中的视频均已在待转换列表中', 'info', false);
+                }
+            });
+        }
+
         localFilesSelect.addEventListener('change', (e) => {
             if (!e.target.value) return;
 
             const fileData = JSON.parse(decodeURIComponent(e.target.value));
-            const tempId = 'ready_' + Date.now() + '_' + Math.floor(Math.random() * 1000);
+
+            // 队列目录 / 原生路径：直接引用原文件，不复制
+            if (fileData.sourcePath) {
+                addReadyFromPaths([fileData.sourcePath], true);
+                showToast(`已加入 "${fileData.originalname || fileData.filename}"（不复制原文件）`, 'success', false);
+                localFilesSelect.value = '';
+                return;
+            }
+
+            const tempId = 'ready_' + Date.now() + '_' + Math.floor(Math.random() * 100000);
 
             readyFiles.push({
                 filename: fileData.filename,
@@ -531,24 +669,42 @@
 
     async function loadLocalFiles() {
         if (!localFilesSelect) return;
+        const label = document.getElementById('localFilesLabel');
+        const addAllBtn = document.getElementById('addAllQueueFilesBtn');
+        const useQueueDir = !!dirConfig.queueDir;
         try {
             localFilesSelect.innerHTML = '<option value="">加载中...</option>';
-            const res = await fetch('/api/uploads');
-            const files = await res.json();
+            let files = [];
+            if (useQueueDir) {
+                const res = await fetch('/api/queue-files');
+                const data = await res.json();
+                files = data.files || [];
+                if (label) label.textContent = '或选择队列目录中的文件';
+                if (addAllBtn) addAllBtn.classList.remove('hidden');
+            } else {
+                const res = await fetch('/api/uploads');
+                files = await res.json();
+                if (label) label.textContent = '或选择 uploads/ 目录中已有的文件';
+                if (addAllBtn) addAllBtn.classList.add('hidden');
+            }
+            lastLocalFiles = files;
 
             if (files.length === 0) {
-                localFilesSelect.innerHTML = '<option value="">目录为空</option>';
+                localFilesSelect.innerHTML = `<option value="">${useQueueDir ? '队列目录为空' : '目录为空'}</option>`;
                 return;
             }
 
             let html = '<option value="">-- 请选择文件 --</option>';
             files.forEach(f => {
-                const val = encodeURIComponent(JSON.stringify({ filename: f.filename, originalname: f.originalname, size: f.size }));
+                const val = encodeURIComponent(JSON.stringify({
+                    filename: f.filename,
+                    originalname: f.originalname,
+                    size: f.size,
+                    sourcePath: f.sourcePath || ''
+                }));
                 html += `<option value="${val}">${escapeHtml(f.originalname || f.filename)} (${formatSize(f.size)})</option>`;
             });
             localFilesSelect.innerHTML = html;
-
-            // 如果之前选中的文件还在列表里，可以考虑恢复选中状态，目前先不处理
         } catch (err) {
             localFilesSelect.innerHTML = '<option value="">加载失败</option>';
         }
@@ -990,6 +1146,7 @@
                     body: JSON.stringify({
                         filename: f.filename,
                         originalname: f.originalname,
+                        sourcePath: f.sourcePath || '',
                         settings: taskSettings,
                         presetName: actualPresetName
                     })
@@ -1001,7 +1158,8 @@
                     // 记录已完成任务的文件信息以便 reconvert
                     completedTaskFiles[data.taskId] = {
                         filename: f.filename,
-                        originalname: f.originalname
+                        originalname: f.originalname,
+                        sourcePath: f.sourcePath || ''
                     };
                     const el = document.getElementById(`task-${f.tempId}`);
                     if (el) {
@@ -1139,7 +1297,8 @@
             if (task.sourceFile) {
                 completedTaskFiles[taskId] = {
                     filename: task.sourceFile,
-                    originalname: task.filename
+                    originalname: task.filename,
+                    sourcePath: task.sourcePath || ''
                 };
             }
 
@@ -1188,6 +1347,7 @@
                 readyFiles.push({
                     filename: fileInfo.filename,
                     originalname: fileInfo.originalname,
+                    sourcePath: fileInfo.sourcePath || '',
                     size: 0,
                     tempId: tempId,
                     presetName: '__current__',
@@ -1226,7 +1386,8 @@
                     if (task.sourceFile) {
                         completedTaskFiles[task.id] = {
                             filename: task.sourceFile,
-                            originalname: task.filename
+                            originalname: task.filename,
+                            sourcePath: task.sourcePath || ''
                         };
                     }
                     renderTask(task);
@@ -1380,6 +1541,7 @@
         readyFiles.push({
             filename: fileInfo.filename,
             originalname: fileInfo.originalname,
+            sourcePath: fileInfo.sourcePath || '',
             size: 0,
             tempId: tempId,
             presetName: '__current__',
@@ -1409,6 +1571,7 @@
         readyFiles.push({
             filename: source.filename,
             originalname: source.originalname,
+            sourcePath: source.sourcePath || '',
             size: source.size,
             tempId: tempId,
             presetName: source.presetName || '__current__',

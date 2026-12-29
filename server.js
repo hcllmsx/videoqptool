@@ -39,33 +39,170 @@ function showMessageBox(title, text) {
 // ── 目录配置 ──────────────────────────────────────────
 // 程序所在目录（Electron 打包后为 asar 内路径；ffmpeg 查找会依次走 resources/PATH）
 const EXE_DIR = __dirname;
+// 软件安装目录（Electron 打包后由主进程传入；开发/Node 模式即项目目录）
+const INSTALL_DIR = process.env.VIDEOQPTOOL_INSTALL_DIR
+    ? path.resolve(process.env.VIDEOQPTOOL_INSTALL_DIR)
+    : EXE_DIR;
 
-// 数据目录：优先 exe 同目录（便携模式）；若 exe 目录不可写
-// （例如安装到了 Program Files），则回退到用户数据目录，避免写入失败。
-function resolveWritableDir(exeDir) {
+function isWritableDir(dir) {
     try {
-        const probe = path.join(exeDir, '.write-test');
+        if (!dir) return false;
+        fs.mkdirSync(dir, { recursive: true });
+        const probe = path.join(dir, `.write-test-${process.pid}`);
         fs.writeFileSync(probe, '');
         fs.unlinkSync(probe);
-        return exeDir;
+        return true;
     } catch (e) {
-        const dataDir = process.env.LOCALAPPDATA || process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Local');
-        const dir = path.join(dataDir, 'VideoQPTool');
-        fs.mkdirSync(dir, { recursive: true });
-        return dir;
+        return false;
     }
 }
 
-// Electron 模式下数据目录由主进程通过环境变量指定（即 userData，一定可写）
+// 数据目录：优先安装目录（便携模式）；若安装目录不可写
+// （例如安装到了 Program Files），则回退到用户数据目录，避免写入失败。
+function resolveWritableDir(installDir) {
+    if (isWritableDir(installDir)) return installDir;
+    const dataDir = process.env.LOCALAPPDATA || process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Local');
+    const dir = path.join(dataDir, 'VideoQPTool');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+}
+
+// Electron 模式下数据目录由主进程通过环境变量指定（即 userData 或安装目录，一定可写）
 const BASE_DIR = process.env.VIDEOQPTOOL_DATA_DIR
-    ? process.env.VIDEOQPTOOL_DATA_DIR
-    : resolveWritableDir(EXE_DIR);
+    ? path.resolve(process.env.VIDEOQPTOOL_DATA_DIR)
+    : resolveWritableDir(INSTALL_DIR);
 const UPLOADS_DIR = path.join(BASE_DIR, 'uploads');
 const OUTPUT_DIR = path.join(BASE_DIR, 'output');
 
 [UPLOADS_DIR, OUTPUT_DIR].forEach(dir => {
-    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    try {
+        if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    } catch (e) { /* 单个目录失败不阻塞启动 */ }
 });
+
+// 确保目录存在且可写（用于用户自定义目录校验）
+function ensureWritableDir(dir) {
+    if (!dir || !path.isAbsolute(dir)) return false;
+    try {
+        if (!fs.existsSync(dir)) {
+            fs.mkdirSync(dir, { recursive: true });
+        }
+        if (!fs.statSync(dir).isDirectory()) return false;
+        const probe = path.join(dir, `.write-test-${process.pid}`);
+        fs.writeFileSync(probe, '');
+        fs.unlinkSync(probe);
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+// ── 用户目录配置（队列目录 / 输出目录）────────────────
+// 两者均为空时为默认模式：不复制视频文件，转换结果在源文件所在目录旁边生成
+const CONFIG_FILE = path.join(BASE_DIR, 'config.json');
+const VIDEO_EXTS = ['.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.webm', '.ts', '.m4v', '.3gp'];
+
+function loadDirConfig() {
+    const defaults = { queueDir: '', outputDir: '' };
+    try {
+        if (fs.existsSync(CONFIG_FILE)) {
+            const raw = JSON.parse(fs.readFileSync(CONFIG_FILE, 'utf8'));
+            return {
+                queueDir: typeof raw.queueDir === 'string' ? raw.queueDir.trim() : '',
+                outputDir: typeof raw.outputDir === 'string' ? raw.outputDir.trim() : ''
+            };
+        }
+    } catch (e) {
+        // 配置异常时回退默认（旁边生成）
+    }
+    return defaults;
+}
+
+function saveDirConfig(cfg) {
+    const next = {
+        queueDir: typeof cfg.queueDir === 'string' ? cfg.queueDir.trim() : '',
+        outputDir: typeof cfg.outputDir === 'string' ? cfg.outputDir.trim() : ''
+    };
+    try {
+        fs.writeFileSync(CONFIG_FILE, JSON.stringify(next, null, 2), 'utf8');
+        dirConfig = next;
+        return true;
+    } catch (e) {
+        return false;
+    }
+}
+
+let dirConfig = loadDirConfig();
+
+// 计算单个任务的输出目录：配置了输出目录则放其下，否则在源文件旁边生成
+function resolveTaskOutputDir(sourcePath, baseName, taskId) {
+    const parent = dirConfig.outputDir && ensureWritableDir(dirConfig.outputDir)
+        ? dirConfig.outputDir
+        : path.dirname(sourcePath);
+    return path.join(parent, `${baseName}_${taskId}`);
+}
+
+// 快捷选项：在指定位置创建 videoqptool-data（若已是此文件夹则不重复嵌套），
+// 内含 uploads / output，并自动将队列目录、输出目录指向它们。
+// 任何异常一律回退到软件安装目录。
+function setupDataDirAt(location) {
+    const fallback = (reason) => {
+        const installBase = resolveWritableDir(INSTALL_DIR);
+        const dataRoot = path.join(installBase, 'videoqptool-data');
+        const uploads = path.join(dataRoot, 'uploads');
+        const output = path.join(dataRoot, 'output');
+        if (ensureWritableDir(uploads) && ensureWritableDir(output)) {
+            const saved = saveDirConfig({ queueDir: uploads, outputDir: output });
+            if (saved) {
+                return { queueDir: uploads, outputDir: output, dataRoot, fallback: true, reason };
+            }
+        }
+        return { error: `${reason}，且无法回退到安装目录` };
+    };
+
+    try {
+        if (!location || typeof location !== 'string') {
+            throw new Error('未选择有效位置');
+        }
+        const chosen = path.resolve(location);
+        if (!fs.existsSync(chosen) || !fs.statSync(chosen).isDirectory()) {
+            throw new Error('所选位置不是有效目录');
+        }
+        // 若选中的已经是 videoqptool-data，直接使用它，避免重复套一层
+        const dataRoot = path.basename(chosen).toLowerCase() === 'videoqptool-data'
+            ? chosen
+            : path.join(chosen, 'videoqptool-data');
+        const uploads = path.join(dataRoot, 'uploads');
+        const output = path.join(dataRoot, 'output');
+        if (!ensureWritableDir(dataRoot) || !ensureWritableDir(uploads) || !ensureWritableDir(output)) {
+            throw new Error('无法创建或写入数据目录');
+        }
+        if (!saveDirConfig({ queueDir: uploads, outputDir: output })) {
+            throw new Error('无法保存目录配置');
+        }
+        return { queueDir: uploads, outputDir: output, dataRoot, fallback: false };
+    } catch (e) {
+        return fallback(e.message || '设置目录时发生异常');
+    }
+}
+
+function listVideoFiles(dir, withMeta = false) {
+    const meta = withMeta ? getUploadsMeta() : {};
+    return fs.readdirSync(dir)
+        .filter(f => VIDEO_EXTS.includes(path.extname(f).toLowerCase()))
+        .map(f => {
+            const fullPath = path.join(dir, f);
+            const stat = fs.statSync(fullPath);
+            return {
+                filename: f,
+                originalname: (meta[f] && meta[f].originalname) || f,
+                size: stat.size,
+                mtime: stat.mtimeMs,
+                sourcePath: fullPath
+            };
+        })
+        .sort((a, b) => b.mtime - a.mtime);
+}
 
 // ── 静态文件 ──────────────────────────────────────────
 // 开发模式直接读项目 public；Electron 打包后 __dirname 位于 asar 内，express 可正常读取
@@ -73,7 +210,12 @@ const PUBLIC_DIR = path.join(__dirname, 'public');
 
 app.use(express.static(PUBLIC_DIR));
 app.use(express.json());
-app.use('/output', express.static(OUTPUT_DIR));
+app.use('/output', (req, res, next) => {
+    const root = (dirConfig.outputDir && ensureWritableDir(dirConfig.outputDir))
+        ? dirConfig.outputDir
+        : OUTPUT_DIR;
+    return express.static(root)(req, res, next);
+});
 
 // ── 文件上传配置 ──────────────────────────────────────
 const UPLOADS_META = path.join(UPLOADS_DIR, '.metadata.json');
@@ -172,7 +314,15 @@ function processQueue() {
 
     // 此时才真正创建输出文件夹，避免预先生成空文件夹
     if (task.outputDir && !fs.existsSync(task.outputDir)) {
-        fs.mkdirSync(task.outputDir, { recursive: true });
+        try {
+            fs.mkdirSync(task.outputDir, { recursive: true });
+        } catch (e) {
+            task.status = 'error';
+            task.error = '无法创建输出目录: ' + e.message;
+            activeTasks--;
+            processQueue();
+            return;
+        }
     }
 
     getDuration(item.inputPath).then(duration => {
@@ -305,37 +455,75 @@ const FFMPEG_VERSION = FFMPEG_INFO ? FFMPEG_INFO.version : null;
 
 // ── API 路由 ──────────────────────────────────────────
 
-// 获取已存在的本地文件列表
+// 获取 uploads 目录中已存在的本地文件列表（兼容旧上传模式）
 app.get('/api/uploads', (req, res) => {
     try {
-        const meta = getUploadsMeta();
-        const exts = ['.mp4', '.mkv', '.avi', '.mov', '.flv', '.wmv', '.webm', '.ts', '.m4v', '.3gp'];
-        const files = fs.readdirSync(UPLOADS_DIR)
-            .filter(f => exts.includes(path.extname(f).toLowerCase()))
-            .map(f => {
-                const stat = fs.statSync(path.join(UPLOADS_DIR, f));
-                return {
-                    filename: f,
-                    originalname: (meta[f] && meta[f].originalname) || f,
-                    size: stat.size,
-                    mtime: stat.mtimeMs
-                };
-            })
-            .sort((a, b) => b.mtime - a.mtime);
-        res.json(files);
+        res.json(listVideoFiles(UPLOADS_DIR, true));
     } catch (err) {
         res.status(500).json({ error: '读取目录失败: ' + err.message });
     }
 });
 
-// 检查 ffmpeg 状态
+// 获取队列目录中的视频文件（仅扫描引用，不复制）
+app.get('/api/queue-files', (req, res) => {
+    const queueDir = dirConfig.queueDir;
+    if (!queueDir || !ensureWritableDir(queueDir)) {
+        return res.json({ queueDir: queueDir || '', files: [] });
+    }
+    try {
+        res.json({ queueDir, files: listVideoFiles(queueDir, false) });
+    } catch (err) {
+        res.status(500).json({ error: '读取队列目录失败: ' + err.message });
+    }
+});
+
+// 获取当前目录配置
+app.get('/api/config', (req, res) => {
+    res.json({
+        queueDir: dirConfig.queueDir,
+        outputDir: dirConfig.outputDir,
+        installDir: INSTALL_DIR,
+        dataDir: BASE_DIR,
+        queueDirReady: dirConfig.queueDir ? ensureWritableDir(dirConfig.queueDir) : false,
+        outputDirReady: dirConfig.outputDir ? ensureWritableDir(dirConfig.outputDir) : false
+    });
+});
+
+// 更新目录配置（留空表示恢复默认：不复制 + 源文件旁边生成）
+app.post('/api/config', (req, res) => {
+    const queueDir = typeof req.body.queueDir === 'string' ? req.body.queueDir.trim() : '';
+    const outputDir = typeof req.body.outputDir === 'string' ? req.body.outputDir.trim() : '';
+    if (queueDir && !ensureWritableDir(queueDir)) {
+        return res.status(400).json({ error: '队列目录不存在或不可写' });
+    }
+    if (outputDir && !ensureWritableDir(outputDir)) {
+        return res.status(400).json({ error: '输出目录不存在或不可写' });
+    }
+    if (!saveDirConfig({ queueDir, outputDir })) {
+        return res.status(500).json({ error: '保存目录配置失败，已回退到安装目录' });
+    }
+    res.json({ ...dirConfig, installDir: INSTALL_DIR, dataDir: BASE_DIR });
+});
+
+// 快捷选项：在所选位置创建 videoqptool-data\{uploads,output} 并一键指向；异常回退安装目录
+app.post('/api/setup-data-dir', (req, res) => {
+    const result = setupDataDirAt(req.body && req.body.location);
+    if (result.error) {
+        return res.status(500).json({ error: result.error });
+    }
+    res.json(result);
+});
+
+// 检查 ffmpeg 与目录状态
 app.get('/api/status', (req, res) => {
     res.json({
         ffmpegAvailable: !!FFMPEG_PATH,
         ffmpegPath: FFMPEG_PATH || '未找到',
         ffmpegVersion: FFMPEG_VERSION || '未知',
         uploadsDir: UPLOADS_DIR,
-        outputDir: OUTPUT_DIR
+        outputDir: dirConfig.outputDir || OUTPUT_DIR,
+        queueDir: dirConfig.queueDir || '',
+        installDir: INSTALL_DIR
     });
 });
 
@@ -432,22 +620,38 @@ app.post('/api/convert', (req, res) => {
         return res.status(500).json({ error: '未找到 ffmpeg，请确保 ffmpeg 已安装或放在程序同目录下' });
     }
 
-    const { filename, originalname, settings, presetName } = req.body;
-    const inputPath = path.join(UPLOADS_DIR, filename);
+    const { filename, originalname, settings, presetName, sourcePath } = req.body;
 
-    if (!fs.existsSync(inputPath)) {
+    // 桌面版直接引用原文件路径；旧上传模式仍可通过 filename 在 uploads 中查找
+    let inputPath;
+    let displayName = originalname || filename || '';
+    if (typeof sourcePath === 'string' && sourcePath && path.isAbsolute(sourcePath)) {
+        inputPath = path.resolve(sourcePath);
+        displayName = displayName || path.basename(inputPath);
+    } else if (typeof filename === 'string' && filename) {
+        inputPath = path.join(UPLOADS_DIR, path.basename(filename));
+    } else {
+        return res.status(400).json({ error: '缺少源文件路径' });
+    }
+
+    try {
+        if (!fs.existsSync(inputPath) || !fs.statSync(inputPath).isFile()) {
+            return res.status(404).json({ error: '源文件不存在' });
+        }
+    } catch (e) {
         return res.status(404).json({ error: '源文件不存在' });
     }
 
     const taskId = uuidv4().slice(0, 4);
-    const baseName = path.parse(originalname || filename).name;
-    const taskOutputDir = path.join(OUTPUT_DIR, `${baseName}_${taskId}`);
+    const baseName = path.parse(displayName).name || 'video';
+    const taskOutputDir = resolveTaskOutputDir(inputPath, baseName, taskId);
     // fs.mkdirSync(taskOutputDir, { recursive: true }); // 移至任务真正启动时再创建
 
     const task = {
         id: taskId,
-        filename: originalname || filename,
-        sourceFile: filename,
+        filename: displayName,
+        sourceFile: path.basename(inputPath),
+        sourcePath: inputPath,
         status: 'pending',
         progress: 0,
         duration: 0,
@@ -481,6 +685,7 @@ app.get('/api/progress/:taskId', (req, res) => {
         id: task.id,
         filename: task.filename,
         sourceFile: task.sourceFile,
+        sourcePath: task.sourcePath || null,
         status: task.status,
         progress: task.progress,
         duration: task.duration,
@@ -501,6 +706,7 @@ app.get('/api/tasks', (req, res) => {
             id: task.id,
             filename: task.filename,
             sourceFile: task.sourceFile,
+            sourcePath: task.sourcePath || null,
             status: task.status,
             progress: task.progress,
             elapsed: task.startTime ? Date.now() - task.startTime : 0,
@@ -523,7 +729,7 @@ app.get('/api/output/:taskId', (req, res) => {
     const files = fs.readdirSync(task.outputDir).map(f => ({
         name: f,
         size: fs.statSync(path.join(task.outputDir, f)).size,
-        url: `/output/${path.basename(task.outputDir)}/${f}`
+        url: `/output/${encodeURIComponent(path.basename(task.outputDir))}/${encodeURIComponent(f)}`
     }));
     res.json({ files, outputDir: task.outputDir });
 });
@@ -604,7 +810,10 @@ app.post('/api/shutdown', (req, res) => {
                 const pad = n => n.toString().padStart(2, '0');
                 const timestamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
                 const logFileName = `转换日志_${timestamp}.txt`;
-                fs.writeFileSync(path.join(OUTPUT_DIR, logFileName), logLines.join('\n'), 'utf8');
+                const logDir = (dirConfig.outputDir && ensureWritableDir(dirConfig.outputDir))
+                    ? dirConfig.outputDir
+                    : BASE_DIR;
+                fs.writeFileSync(path.join(logDir, logFileName), logLines.join('\n'), 'utf8');
             }
         } catch (err) {
             console.error('保存日志失败:', err);
@@ -938,7 +1147,9 @@ const server = app.listen(PORT, () => {
     console.log(`  └${border}┘`);
     console.log('');
     console.log(`  访问地址:   http://localhost:${PORT}`);
-    console.log(`  输出目录:   ${OUTPUT_DIR}`);
+    console.log(`  队列目录:   ${dirConfig.queueDir || '未设置（不复制，直接引用原文件）'}`);
+    console.log(`  输出目录:   ${dirConfig.outputDir || '未设置（在源文件旁边生成）'}`);
+    console.log(`  安装目录:   ${INSTALL_DIR}`);
     console.log(`  ffmpeg: ${FFMPEG_PATH ? '✅ 已就绪' : '❌ 未找到'}`);
     console.log('');
     if (!FFMPEG_PATH) {

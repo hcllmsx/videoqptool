@@ -17,6 +17,7 @@
     },
     "files": [
       "electron-main.js",
+      "preload.js",
       "server.js",
       "update-check.js",
       "public/**/*",

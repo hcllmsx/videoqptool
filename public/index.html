@@ -21,9 +21,14 @@
                 <h1>视频切片工具</h1>
                 <span class="version-badge">v<span></span></span>
             </a>
-            <div class="header-status" id="ffmpegStatus">
-                <span class="status-dot"></span>
-                <span class="status-text">检测中...</span>
+            <div class="header-actions">
+                <button type="button" class="system-settings-btn" id="systemSettingsBtn" title="打开系统设置（目录配置）">
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                        <circle cx="12" cy="12" r="3"></circle>
+                        <path d="M19.4 15a1.65 1.65 0 00.33 1.82l.06.06a2 2 0 010 2.83 2 2 0 01-2.83 0l-.06-.06a1.65 1.65 0 00-1.82-.33 1.65 1.65 0 00-1 1.51V21a2 2 0 01-2 2 2 2 0 01-2-2v-.09A1.65 1.65 0 009 19.4a1.65 1.65 0 00-1.82.33l-.06.06a2 2 0 01-2.83 0 2 2 0 010-2.83l.06-.06A1.65 1.65 0 004.68 15a1.65 1.65 0 00-1.51-1H3a2 2 0 01-2-2 2 2 0 012-2h.09A1.65 1.65 0 004.6 9a1.65 1.65 0 00-.33-1.82l-.06-.06a2 2 0 010-2.83 2 2 0 012.83 0l.06.06A1.65 1.65 0 009 4.68a1.65 1.65 0 001-1.51V3a2 2 0 012-2 2 2 0 012 2v.09a1.65 1.65 0 001 1.51 1.65 1.65 0 001.82-.33l.06-.06a2 2 0 012.83 0 2 2 0 010 2.83l-.06.06a1.65 1.65 0 00-.33 1.82V9a1.65 1.65 0 001.51 1H21a2 2 0 012 2 2 2 0 01-2 2h-.09a1.65 1.65 0 00-1.51 1z"></path>
+                    </svg>
+                    系统设置
+                </button>
             </div>
         </div>
     </header>
@@ -267,7 +272,7 @@
                                 </svg>
                                 <div class="upload-text-group">
                                     <p class="upload-text">拖放视频文件到此处</p>
-                                    <p class="upload-hint">或点击选择文件</p>
+                                    <p class="upload-hint" id="uploadHint">或点击选择文件</p>
                                     <p class="upload-formats">支持 MP4 / MKV / AVI / MOV / FLV / WMV / WebM / TS / M4V /
                                         3GP 等</p>
                                 </div>
@@ -294,7 +299,7 @@
                                     <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z">
                                     </path>
                                 </svg>
-                                或选择 uploads/ 目录中已有的文件
+                                <span id="localFilesLabel">或选择 uploads/ 目录中已有的文件</span>
                                 <select id="localFilesSelect" class="setting-select local-files-select">
                                     <option value="">加载中...</option>
                                 </select>
@@ -307,6 +312,8 @@
                                         </path>
                                     </svg>
                                 </button>
+                                <button id="addAllQueueFilesBtn" class="preset-btn hidden"
+                                    title="将队列目录中的全部视频加入待转换列表">全部加入</button>
                             </label>
                         </div>
                     </div>
@@ -363,8 +370,14 @@
 
     <!-- 页脚 -->
     <footer class="footer" data-app-root>
-        <button type="button" class="footer-link" id="checkUpdateBtn">检查更新</button>
-        <a class="footer-link" href="https://github.com/hcllmsx/videoqptool" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+        <div class="footer-links">
+            <button type="button" class="footer-link" id="checkUpdateBtn">检查更新</button>
+            <a class="footer-link" href="https://github.com/hcllmsx/videoqptool" target="_blank" rel="noopener noreferrer">GitHub 仓库</a>
+        </div>
+        <div class="header-status footer-status" id="ffmpegStatus">
+            <span class="status-dot"></span>
+            <span class="status-text">检测中...</span>
+        </div>
     </footer>
 
     <script src="js/app.js"></script>

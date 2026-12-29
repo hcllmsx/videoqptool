@@ -3,10 +3,12 @@
 //  1. 内嵌启动本地服务（server.js，Express + ffmpeg 转换逻辑完全复用）
 //  2. 服务就绪后创建桌面窗口，直接加载本地页面（不打开系统浏览器）
 //  3. 退出时正常关闭服务并结束进程
-const { app, BrowserWindow, shell, dialog } = require('electron');
+const { app, BrowserWindow, shell, dialog, ipcMain } = require('electron');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
+
+const VIDEO_EXTS = ['mp4', 'mkv', 'avi', 'mov', 'flv', 'wmv', 'webm', 'ts', 'm4v', '3gp'];
 
 const PORT = process.env.PORT || 13838;
 const APP_URL = `http://localhost:${PORT}`;
@@ -61,6 +63,42 @@ function resolveDataDir() {
     return app.getPath('userData');
 }
 
+// 读取用户配置的队列目录，作为原生选文件对话框的默认位置
+function readConfiguredQueueDir() {
+    try {
+        const cfg = JSON.parse(fs.readFileSync(path.join(resolveDataDir(), 'config.json'), 'utf8'));
+        return typeof cfg.queueDir === 'string' ? cfg.queueDir : '';
+    } catch (e) {
+        return '';
+    }
+}
+
+function registerDialogHandlers() {
+    ipcMain.handle('vqt:select-video-files', async (event, defaultPath) => {
+        if (!mainWindow) return [];
+        const result = await dialog.showOpenDialog(mainWindow, {
+            title: '选择视频文件',
+            defaultPath: defaultPath || readConfiguredQueueDir() || undefined,
+            properties: ['openFile', 'multiSelections'],
+            filters: [
+                { name: '视频文件', extensions: VIDEO_EXTS },
+                { name: '所有文件', extensions: ['*'] }
+            ]
+        });
+        return result.canceled ? [] : result.filePaths;
+    });
+
+    ipcMain.handle('vqt:select-directory', async (event, defaultPath) => {
+        if (!mainWindow) return '';
+        const result = await dialog.showOpenDialog(mainWindow, {
+            title: '选择目录',
+            defaultPath: defaultPath || resolveDataDir(),
+            properties: ['openDirectory', 'createDirectory']
+        });
+        return result.canceled ? '' : (result.filePaths[0] || '');
+    });
+}
+
 function createWindow() {
     mainWindow = new BrowserWindow({
         width: 1440,
@@ -75,7 +113,8 @@ function createWindow() {
         webPreferences: {
             nodeIntegration: false,
             contextIsolation: true,
-            sandbox: true
+            sandbox: true,
+            preload: path.join(__dirname, 'preload.js')
         }
     });
 
@@ -87,8 +126,32 @@ function createWindow() {
         mainWindow.show();
     });
 
-    // 页面中的外链（GitHub、ffmpeg 下载页等）交给系统默认浏览器
+    // 本地页面（系统设置）允许弹出独立窗口；外链交给系统默认浏览器
     mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+        if (url.startsWith(APP_URL)) {
+            return {
+                action: 'allow',
+                overrideBrowserWindowOptions: {
+                    title: '系统设置',
+                    parent: mainWindow, // 相对主窗口居中显示
+                    width: 920,
+                    height: 780,
+                    minWidth: 720,
+                    minHeight: 680,
+                    frame: false, // 无系统标题栏（最小化/最大化/关闭按钮），由页面内「关闭」按钮关闭
+                    hasShadow: true,
+                    autoHideMenuBar: true,
+                    icon: path.join(__dirname, 'videoqptool.ico'),
+                    backgroundColor: '#0a0e17',
+                    webPreferences: {
+                        nodeIntegration: false,
+                        contextIsolation: true,
+                        sandbox: true,
+                        preload: path.join(__dirname, 'preload.js')
+                    }
+                }
+            };
+        }
         shell.openExternal(url);
         return { action: 'deny' };
     });
@@ -132,8 +195,13 @@ function silentUpdateCheck() {
 
 app.whenReady().then(async () => {
     // 数据目录（安装目录优先，不可写时回退 userData），同时告诉 server.js 不要自动打开系统浏览器
+    process.env.VIDEOQPTOOL_INSTALL_DIR = app.isPackaged && process.execPath
+        ? path.dirname(process.execPath)
+        : __dirname;
     process.env.VIDEOQPTOOL_DATA_DIR = resolveDataDir();
     process.env.VIDEOQPTOOL_NO_BROWSER = '1';
+
+    registerDialogHandlers();
 
     // 内嵌启动本地服务（server.js 检测到 VIDEOQPTOOL_DATA_DIR 后使用指定数据目录）
     try {

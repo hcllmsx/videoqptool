@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>系统设置 - 视频切片工具</title>
+    <link rel="icon" type="image/svg+xml" href="src/videoqptool-logo.svg">
+    <link rel="stylesheet" href="css/style.css">
+</head>
+
+<body class="settings-page">
+    <header class="header">
+        <div class="header-content">
+            <div class="header-brand" style="cursor: default;">
+                <div class="logo-icon">
+                    <img src="src/videoqptool-logo.svg" alt="logo">
+                </div>
+                <h1>系统设置</h1>
+                <span class="version-badge">v<span id="settingsVersion"></span></span>
+            </div>
+            <button type="button" class="system-settings-btn" id="closeSettingsBtn" title="关闭设置窗口">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="16" height="16">
+                    <line x1="18" y1="6" x2="6" y2="18"></line>
+                    <line x1="6" y1="6" x2="18" y2="18"></line>
+                </svg>
+                关闭
+            </button>
+        </div>
+    </header>
+
+    <main class="settings-main">
+        <section class="card settings-page-card">
+            <h2 class="card-title">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon">
+                    <path d="M22 19a2 2 0 01-2 2H4a2 2 0 01-2-2V5a2 2 0 012-2h5l2 3h9a2 2 0 012 2z"></path>
+                </svg>
+                目录设置
+                <button class="preset-btn dir-shortcut-btn" id="setupDataDirBtn" style="margin-left: auto;"
+                    title="在所选位置新建 videoqptool-data 文件夹（内含 uploads 与 output）并一键指向；异常时回退到软件安装目录">
+                    快捷设置数据位置…
+                </button>
+            </h2>
+
+            <div class="dir-settings dir-settings-standalone">
+                <div class="dir-row">
+                    <label class="dir-label" for="queueDirInput"
+                        title="设置后扫描该目录中的视频加入队列，文件保持原位不复制；留空时可直接选择任意位置的视频">队列目录</label>
+                    <input type="text" id="queueDirInput" class="setting-input dir-input" readonly
+                        placeholder="未设置（不复制，直接引用原文件）">
+                    <button class="dir-action-btn" id="chooseQueueDirBtn" title="选择队列目录">选择</button>
+                    <button class="dir-action-btn" id="clearQueueDirBtn" title="恢复默认（留空）">清空</button>
+                </div>
+                <div class="dir-row">
+                    <label class="dir-label" for="outputDirInput"
+                        title="设置后转换结果保存在该目录下；留空时直接在源视频所在目录旁边生成">输出目录</label>
+                    <input type="text" id="outputDirInput" class="setting-input dir-input" readonly
+                        placeholder="未设置（在源视频旁边生成）">
+                    <button class="dir-action-btn" id="chooseOutputDirBtn" title="选择输出目录">选择</button>
+                    <button class="dir-action-btn" id="clearOutputDirBtn" title="恢复默认（留空）">清空</button>
+                </div>
+                <div class="dir-hint" id="dirHint">默认不复制视频文件，转换结果直接在导入视频的旁边生成。</div>
+            </div>
+
+            <div class="settings-info-block">
+                <h3 class="settings-section-title">说明</h3>
+                <ul class="settings-info-list">
+                    <li><strong>队列目录</strong>：仅扫描并引用该目录中的视频加入队列，不复制、不移动原文件；留空时可从任意位置选择或拖放视频。</li>
+                    <li><strong>输出目录</strong>：设置后每个任务在该目录下单独生成 <code>文件名_任务ID</code> 文件夹；留空时直接在源视频旁边生成。</li>
+                    <li><strong>快捷设置数据位置</strong>：在所选位置新建 <code>videoqptool-data</code> 文件夹（若选中的已是该文件夹则不重复创建），内含 <code>uploads</code> 与 <code>output</code> 并自动指向；异常时自动回退到软件安装目录。</li>
+                    <li>目录设置仅对之后提交的任务生效，不会移动已有文件。</li>
+                </ul>
+            </div>
+        </section>
+
+        <section class="card settings-page-card">
+            <h2 class="card-title">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" class="icon">
+                    <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+                    <line x1="8" y1="21" x2="16" y2="21"></line>
+                    <line x1="12" y1="17" x2="12" y2="21"></line>
+                </svg>
+                系统信息
+            </h2>
+            <div class="dir-row info-row"><span class="dir-label">FFmpeg</span><span id="ffmpegInfo" class="info-value">检测中...</span></div>
+            <div class="dir-row info-row"><span class="dir-label">安装目录</span><span id="installDirInfo" class="info-value">-</span></div>
+            <div class="dir-row info-row"><span class="dir-label">数据目录</span><span id="dataDirInfo" class="info-value">-</span></div>
+        </section>
+    </main>
+
+    <div class="toast-container" id="toastContainer"></div>
+
+    <script src="js/settings.js"></script>
+</body>
+
+</html>

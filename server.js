@@ -249,21 +249,21 @@ function getPresets() {
         'CPU编码-h264-crf28-25fps-medium': {
             videoCodec: 'libx264', audioCodec: 'aac', resolution: 'original',
             framerate: '25', preset: 'medium', quality: 28,
-            hlsSegmentType: 'mpegts', hlsSliceMode: 'time', hlsTime: 6,
+            hlsSegmentType: 'mpegts', hlsSliceMode: 'time', hlsTime: 4,
             hlsSize: 10, videoBitrate: '', audioBitrate: 'original',
             audioSampleRate: 'original'
         },
         'N卡编码-h264-cq30-25fps-p7': {
             videoCodec: 'h264_nvenc', audioCodec: 'aac', resolution: 'original',
             framerate: '25', preset: 'p7', quality: 30,
-            hlsSegmentType: 'mpegts', hlsSliceMode: 'time', hlsTime: 6,
+            hlsSegmentType: 'mpegts', hlsSliceMode: 'time', hlsTime: 4,
             hlsSize: 10, videoBitrate: '', audioBitrate: '128k',
             audioSampleRate: '44100'
         },
         'N卡编码-h264-fmp4-cq30-25fps-p7': {
             videoCodec: 'h264_nvenc', audioCodec: 'aac', resolution: 'original',
             framerate: '25', preset: 'p7', quality: 30,
-            hlsSegmentType: 'fmp4', hlsSliceMode: 'time', hlsTime: 6,
+            hlsSegmentType: 'fmp4', hlsSliceMode: 'time', hlsTime: 4,
             hlsSize: 10, videoBitrate: '', audioBitrate: '128k',
             audioSampleRate: '44100'
         }
@@ -921,7 +921,7 @@ function buildFfmpegArgs(inputPath, outputDir, settings, taskId) {
         audioSampleRate = 'original',
         hlsSegmentType = 'mpegts',
         hlsSliceMode = 'time',
-        hlsTime = 6,
+        hlsTime = 4,
         hlsSize = 10,
         quality = 23,
         preset = 'medium',
@@ -931,7 +931,7 @@ function buildFfmpegArgs(inputPath, outputDir, settings, taskId) {
 
     // 参数范围校验：只读取 quality
     const safeQuality = Math.max(15, Math.min(35, parseInt(quality) || 23));
-    const safeHlsTime = Math.max(2, Math.min(30, parseInt(hlsTime) || 6));
+    const safeHlsTime = Math.max(2, Math.min(30, parseInt(hlsTime) || 4));
     const safeHlsSize = Math.max(1, Math.min(50, parseInt(hlsSize) || 10));
 
     // 分片命名前缀：用户指定（至少4字符） > 任务ID（关联溯源）
@@ -978,32 +978,34 @@ function buildFfmpegArgs(inputPath, outputDir, settings, taskId) {
         }
 
         // HLS 兼容性与关键帧优化
-        const fps = framerate !== 'original' ? (parseInt(framerate) || 25) : 25;
+        // 输出帧率：用户指定了帧率就用指定的；"保持原始"时读取源视频真实帧率（读不到才退回 25）
+        const fps = framerate !== 'original'
+            ? (parseInt(framerate) || 25)
+            : getVideoFps(inputPath);
 
-        // 如果是 m4s (fmp4)，应用更严格的关键帧对齐以解决播放问题
-        if (hlsSliceMode === 'time' && hlsSegmentType === 'fmp4') {
+        if (hlsSliceMode === 'time') {
+            // 按时长切片：HLS 切片点只能落在关键帧上，GOP 必须与分片时长严格对齐
+            // GOP = 帧率 × 分片时长；同时用 force_key_frames 在 0、T、2T… 秒强制插关键帧，
+            // 避免编码器按自己的节奏插帧导致切片时长漂移（画面场景切换、变帧率素材尤其明显）
             args.push('-pix_fmt', 'yuv420p');
             if (videoCodec.includes('264')) {
-                args.push('-profile:v', 'high', '-level', '5.1');
+                if (hlsSegmentType === 'fmp4') {
+                    args.push('-profile:v', 'high', '-level', '5.1');
+                } else {
+                    args.push('-profile:v', 'high');
+                }
             }
-            
-            // 关键帧强行对齐：GOP 建议与切片时长严格一致
-            const gop = fps * safeHlsTime;
+
+            const gop = Math.max(1, Math.round(fps * safeHlsTime));
             args.push('-g', String(gop), '-keyint_min', String(gop), '-sc_threshold', '0');
             args.push('-force_key_frames', `expr:gte(t,n_forced*${safeHlsTime})`);
-            
-            // 对于 NVENC，设置一定的码率缓冲可能有助于解决卡顿（即使是 CQ 模式）
-            if (videoCodec === 'h264_nvenc') {
-                // 如果没有手动指定 bitrate，设置一个相对宽裕的 maxrate 帮助稳定流控
-                // 这里仅作参考，如果仍然卡顿，建议在界面设置一个具体的码率
-            }
         } else if (appleCompatible) {
-            // 传统的苹果兼容性设置（主要针对 ts）
+            // 按大小切片：没有固定时长可对齐，保持 2 秒一个关键帧，切片粒度更细
             args.push('-pix_fmt', 'yuv420p');
             if (videoCodec.includes('264')) {
                 args.push('-profile:v', 'high');
             }
-            const gop = fps * 2;
+            const gop = Math.max(1, Math.round(fps * 2));
             args.push('-g', String(gop), '-keyint_min', String(gop), '-sc_threshold', '0');
         }
 
@@ -1088,11 +1090,29 @@ function buildFfmpegArgs(inputPath, outputDir, settings, taskId) {
     return args;
 }
 
+function getFfprobePath() {
+    return FFMPEG_PATH === 'ffmpeg'
+        ? 'ffprobe'
+        : path.join(path.dirname(FFMPEG_PATH), 'ffprobe.exe');
+}
+
+// 读取源视频真实帧率（用于 GOP 计算）；失败时退回 25
+function getVideoFps(filePath) {
+    try {
+        const result = execSync(
+            `"${getFfprobePath()}" -v error -select_streams v:0 -show_entries stream=avg_frame_rate -of default=nw=1:nk=1 "${filePath}"`,
+            { encoding: 'utf8', timeout: 10000, windowsHide: true }
+        ).trim();
+        const [num, den] = result.split('/').map(Number);
+        const fps = den ? num / den : num;
+        if (Number.isFinite(fps) && fps > 0 && fps < 300) return fps;
+    } catch (e) { }
+    return 25;
+}
+
 function getDuration(filePath) {
     return new Promise((resolve) => {
-        const ffprobePath = FFMPEG_PATH === 'ffmpeg'
-            ? 'ffprobe'
-            : path.join(path.dirname(FFMPEG_PATH), 'ffprobe.exe');
+        const ffprobePath = getFfprobePath();
 
         try {
             const result = execSync(

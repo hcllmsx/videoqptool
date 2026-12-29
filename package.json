@@ -7,7 +7,7 @@
     "prebuild": "node scripts/sync-version.js",
     "start": "node server.js",
     "dev": "electron .",
-    "build": "electron-builder --win nsis"
+    "build": "electron-builder --win nsis --publish never"
   },
   "build": {
     "appId": "com.hcllmsx.videoqptool",

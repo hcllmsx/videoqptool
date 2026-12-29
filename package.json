@@ -1,33 +1,34 @@
 {
   "name": "videoqptool",
-  "version": "26.8.27",
+  "version": "26.12.29",
   "description": "视频转HLS(m3u8+ts)工具 - 使用本地ffmpeg进行视频转换",
   "main": "electron-main.js",
   "scripts": {
     "prebuild": "node scripts/sync-version.js",
     "start": "node server.js",
     "dev": "electron .",
-    "build": "electron-builder --win nsis portable"
+    "build": "electron-builder --win nsis"
   },
   "build": {
     "appId": "com.hcllmsx.videoqptool",
     "productName": "VideoQPTool",
     "directories": {
-      "output": "dist-electron"
+      "output": ".output"
     },
     "files": [
       "electron-main.js",
       "server.js",
+      "update-check.js",
       "public/**/*",
       "VERSION",
+      "LICENSE",
       "package.json",
       "!**/*.map",
       "!**/*.md"
     ],
     "win": {
       "target": [
-        "nsis",
-        "portable"
+        "nsis"
       ],
       "icon": "videoqptool.ico"
     },
@@ -38,11 +39,8 @@
       "include": "installer.nsh",
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
-      "shortcutName": "VideoQPTool",
-      "artifactName": "VideoQPTool-安装版-v${version}-Setup.${ext}"
-    },
-    "portable": {
-      "artifactName": "VideoQPTool-便携版-v${version}.${ext}"
+      "shortcutName": "视频切片工具",
+      "artifactName": "VideoQPTool-v${version}-Setup.${ext}"
     }
   },
   "dependencies": {
@@ -54,6 +52,6 @@
     "electron": "^28.3.3",
     "electron-builder": "^24.13.3"
   },
-  "author": "hcllmsx",
-  "license": "MIT"
+  "author": "莫莫先生",
+  "license": "GPL-3.0"
 }

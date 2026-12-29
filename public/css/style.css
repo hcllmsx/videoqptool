@@ -58,11 +58,21 @@
     margin: 0;
     padding: 0;
     box-sizing: border-box;
+    -webkit-tap-highlight-color: transparent;
 }
 
 html {
     font-size: 14px;
     scroll-behavior: smooth;
+    scrollbar-gutter: stable;
+    scrollbar-width: thin;
+    scrollbar-color: transparent transparent;
+    transition: scrollbar-color .25s ease;
+}
+
+html.is-scrolling,
+html.near-scrollbar {
+    scrollbar-color: rgba(99, 102, 241, 0.28) transparent;
 }
 
 body {
@@ -221,29 +231,38 @@ body::before {
     bottom: 0;
     left: 0;
     right: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 1.25rem;
     padding: 0.75rem 2rem;
     background: var(--bg-secondary);
     border-top: 1px solid var(--border);
-    text-align: center;
     z-index: 100;
 }
 
-.footer a {
+.footer-link {
     display: inline-flex;
     align-items: center;
-    gap: 0.5rem;
+    line-height: 1;
     color: var(--text-muted);
-    text-decoration: none;
+    background: none;
+    border: none;
+    padding: 0;
+    cursor: pointer;
+    font: inherit;
     font-size: 0.85rem;
+    text-decoration: none;
     transition: color 0.2s ease;
 }
 
-.footer a:hover {
+.footer-link:hover {
     color: var(--accent-light);
 }
 
-.footer a svg {
-    opacity: 0.8;
+.footer-link:disabled {
+    opacity: 0.6;
+    cursor: default;
 }
 
 .content-wrapper {
@@ -973,7 +992,8 @@ body::before {
 /* ── 滚动条 ──────────────────────────────── */
 
 ::-webkit-scrollbar {
-    width: 6px;
+    width: 8px;
+    height: 8px;
 }
 
 ::-webkit-scrollbar-track {
@@ -981,15 +1001,33 @@ body::before {
 }
 
 ::-webkit-scrollbar-thumb {
-    background: rgba(255, 255, 255, 0.1);
-    border-radius: 3px;
+    background-color: transparent;
+    border-radius: 9999px;
+    transition: background-color .25s ease;
+}
+
+html.is-scrolling::-webkit-scrollbar-thumb,
+html.near-scrollbar::-webkit-scrollbar-thumb {
+    background-color: rgba(99, 102, 241, 0.25);
 }
 
 ::-webkit-scrollbar-thumb:hover {
-    background: rgba(255, 255, 255, 0.2);
+    background-color: rgba(99, 102, 241, 0.45) !important;
 }
 
 /* ── 文件详情模态框 ──────────────────────── */
+
+body.modal-open {
+    position: fixed;
+    left: 0;
+    right: 0;
+    width: 100%;
+    overflow: hidden;
+}
+
+.modal-backdrop:not(.open) {
+    display: none;
+}
 
 .modal-overlay {
     position: fixed;
@@ -1022,6 +1060,7 @@ body::before {
     max-width: 560px;
     max-height: 80vh;
     overflow-y: auto;
+    overscroll-behavior: contain;
     box-shadow: var(--shadow-lg);
     animation: modalIn 0.3s ease;
 }

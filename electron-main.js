@@ -48,21 +48,14 @@ function isWritableDir(dir) {
 }
 
 // 数据目录：
-//  - 便携版：exe 所在目录（electron-builder portable 运行时设置 PORTABLE_EXECUTABLE_DIR 指向用户放置 exe 的目录）
 //  - 安装版：安装目录（即 exe 所在目录）
 //  - 若上述目录不可写（如安装到 Program Files），回退到 userData
 //  - 开发模式（npm run dev 未打包）一律用 userData，避免污染 electron 开发目录
 function resolveDataDir() {
-    if (app.isPackaged) {
-        if (process.env.PORTABLE_EXECUTABLE_DIR) {
-            if (isWritableDir(process.env.PORTABLE_EXECUTABLE_DIR)) {
-                return process.env.PORTABLE_EXECUTABLE_DIR;
-            }
-        } else if (process.execPath) {
-            const exeDir = path.dirname(process.execPath);
-            if (isWritableDir(exeDir)) {
-                return exeDir;
-            }
+    if (app.isPackaged && process.execPath) {
+        const exeDir = path.dirname(process.execPath);
+        if (isWritableDir(exeDir)) {
+            return exeDir;
         }
     }
     return app.getPath('userData');
@@ -76,7 +69,7 @@ function createWindow() {
         minHeight: 640,
         show: false, // 先隐藏，待窗口最大化后再显示，避免出现"先小后大"的闪烁
         autoHideMenuBar: true,
-        title: 'VideoQPTool',
+        title: '视频切片工具',
         icon: path.join(__dirname, 'videoqptool.ico'),
         backgroundColor: '#f5f6fa',
         webPreferences: {
@@ -117,16 +110,36 @@ function createWindow() {
     });
 }
 
+const { checkUpdate, RELEASE_URL } = require(path.join(__dirname, 'update-check.js'));
+
+function silentUpdateCheck() {
+    checkUpdate().then((result) => {
+        if (!result || !result.ok || !result.hasUpdate || !mainWindow || mainWindow.isDestroyed()) return;
+        dialog.showMessageBox(mainWindow, {
+            type: 'info',
+            title: '发现新版本',
+            message: `发现新版本 v${result.latestVersion}`,
+            detail: result.notes || '前往 Release 页面下载最新版本。',
+            buttons: ['前往下载', '稍后'],
+            defaultId: 0,
+            cancelId: 1,
+            noLink: true
+        }).then(({ response }) => {
+            if (response === 0) shell.openExternal(RELEASE_URL);
+        });
+    }).catch(() => { /* 启动静默检查失败不打扰用户 */ });
+}
+
 app.whenReady().then(async () => {
-    // 数据目录（优先 exe 同目录实现便携；不可写时回退 userData），同时告诉 server.js 不要自动打开系统浏览器
+    // 数据目录（安装目录优先，不可写时回退 userData），同时告诉 server.js 不要自动打开系统浏览器
     process.env.VIDEOQPTOOL_DATA_DIR = resolveDataDir();
     process.env.VIDEOQPTOOL_NO_BROWSER = '1';
 
-    // 内嵌启动本地服务（server.js 检测到 VIDEOQPTOOL_DATA_DIR 后会把数据放 userData）
+    // 内嵌启动本地服务（server.js 检测到 VIDEOQPTOOL_DATA_DIR 后使用指定数据目录）
     try {
         require(path.join(__dirname, 'server.js'));
     } catch (err) {
-        dialog.showErrorBox('VideoQPTool 启动失败', String((err && err.stack) || err));
+        dialog.showErrorBox('视频切片工具启动失败', String((err && err.stack) || err));
         app.quit();
         return;
     }
@@ -135,12 +148,13 @@ app.whenReady().then(async () => {
     try {
         await waitForServer(15000);
     } catch (err) {
-        dialog.showErrorBox('VideoQPTool 启动失败', String((err && err.message) || err));
+        dialog.showErrorBox('视频切片工具启动失败', String((err && err.message) || err));
         app.quit();
         return;
     }
 
     createWindow();
+    silentUpdateCheck();
 });
 
 app.on('window-all-closed', () => {

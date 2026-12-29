@@ -89,10 +89,85 @@
     const autoShutdownCb = $('#autoShutdown');
     let isConvertingBatch = false;
 
+    // ── 模态弹窗统一收口（防拖选误关 / 背景滚动锁定 / 交互隔离）──
+    let _modalLockScrollY = 0;
+    let _modalSeq = 0;
+    let _backdropMouseDownTarget = null;
+
+    document.addEventListener('mousedown', (e) => {
+        _backdropMouseDownTarget = e.target;
+    }, true);
+
+    function createModal(className = '', zIndex = null) {
+        const overlay = document.createElement('div');
+        overlay.className = 'modal-overlay modal-backdrop';
+        if (className) overlay.classList.add(className);
+        overlay.id = 'modal-' + (++_modalSeq);
+        if (zIndex !== null) overlay.style.zIndex = String(zIndex);
+        overlay.addEventListener('mousedown', (e) => {
+            if (e.target === overlay) _backdropMouseDownTarget = overlay;
+        });
+        overlay.addEventListener('click', (e) => {
+            if (e.target === overlay && _backdropMouseDownTarget === overlay) {
+                closeModal(overlay);
+            }
+        });
+        return overlay;
+    }
+
+    function syncModalState() {
+        const anyOpen = Boolean(document.querySelector('.modal-backdrop.open'));
+        const locked = document.body.classList.contains('modal-open');
+        if (anyOpen && !locked) {
+            _modalLockScrollY = window.scrollY;
+            document.body.style.top = `-${_modalLockScrollY}px`;
+            document.body.classList.add('modal-open');
+        } else if (!anyOpen && locked) {
+            document.body.classList.remove('modal-open');
+            document.body.style.top = '';
+            const rootStyle = document.documentElement.style;
+            const prevBehavior = rootStyle.scrollBehavior;
+            rootStyle.scrollBehavior = 'auto';
+            window.scrollTo(0, _modalLockScrollY);
+            rootStyle.scrollBehavior = prevBehavior;
+        }
+        document.querySelectorAll('[data-app-root]').forEach((el) => {
+            el.toggleAttribute('inert', anyOpen);
+        });
+    }
+
+    function setModalOpen(id, open) {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.classList.toggle('open', open);
+        syncModalState();
+    }
+
+    function closeModal(overlay) {
+        setModalOpen(overlay.id, false);
+        overlay.remove();
+    }
+
+    // ── 滚动条槽位预留与自动隐藏 ──────────────
+    function setupScrollbarAutoHide() {
+        let timer = null;
+        const el = document.documentElement;
+        window.addEventListener('scroll', () => {
+            el.classList.add('is-scrolling');
+            if (timer) clearTimeout(timer);
+            timer = setTimeout(() => el.classList.remove('is-scrolling'), 800);
+        }, { passive: true });
+        window.addEventListener('mousemove', (e) => {
+            el.classList.toggle('near-scrollbar', window.innerWidth - e.clientX <= 18);
+        }, { passive: true });
+        window.addEventListener('mouseleave', () => el.classList.remove('near-scrollbar'));
+    }
+
     // ── 初始化 ────────────────────────────────
     init();
 
     function init() {
+        setupScrollbarAutoHide();
         checkFfmpegStatus();
         setupUpload();
         setupLocalFiles();
@@ -100,6 +175,7 @@
         setupSettings();
         loadTasks();
         loadVersion();
+        setupUpdateCheck();
     }
 
     // ── 版本号展示（以根目录 VERSION 文件为准）────────
@@ -153,9 +229,7 @@
         const intro = isOk
             ? `<p style="margin-bottom: 1.5rem;">当前已就绪：<code>${ffmpegVersion}</code><br>路径：<code>${ffmpegPath}</code><br>如需检查 FFmpeg 是否有新版本、或想重新配置，可参考下方指引：</p>`
             : `<p style="margin-bottom: 1.5rem;">本程序运行需要 <strong>FFmpeg</strong>。请下载 Windows 版本的可执行文件并配置：</p>`;
-        const helpOverlay = document.createElement('div');
-        helpOverlay.className = 'modal-overlay';
-        helpOverlay.style.zIndex = '2000'; // 确保在普通弹窗之上
+        const helpOverlay = createModal('', 2000);
         helpOverlay.innerHTML = `
             <div class="modal help-modal">
                 <div class="modal-header">
@@ -190,7 +264,7 @@
                     <ul style="list-style: none; margin-left: 0; margin-bottom: 1.5rem; line-height: 1.8; color: var(--text-primary); padding-left: 0.5rem;">
                         <li><strong>查看当前路径：</strong> 在终端执行 <code>where.exe ffmpeg</code>（PowerShell 也可用 <code>Get-Command ffmpeg</code>），即可看到 ffmpeg 的完整路径；有输出说明已在系统 PATH 中，无输出则说明未安装。</li>
                         <li><strong>方法1：安装到系统：</strong> 将 FFmpeg 的 <code>bin</code> 目录添加到系统的 <strong>PATH</strong> 环境变量中。</li>
-                        <li><strong>方法2：放置到程序目录：</strong> 解压后找到 <code>bin</code> 文件夹里的 <code>ffmpeg.exe</code>，放到本程序 exe 同目录的 <code>ffmpeg\bin</code> 文件夹下（便携版/安装版的数据目录即 exe 所在目录）。</li>
+                        <li><strong>方法2：放置到程序目录：</strong> 解压后找到 <code>bin</code> 文件夹里的 <code>ffmpeg.exe</code>，放到本程序 exe 同目录的 <code>ffmpeg\bin</code> 文件夹下（安装版的数据目录即 exe 所在目录）。</li>
                     </ul>
 
                     <p style="color: var(--text-muted); font-size: 0.85rem; text-align: center;">说明：<a href="https://ffmpeg.org/download.html" target="_blank" style="color: var(--text-muted); text-decoration: underline;">FFmpeg 官网</a> 仅提供源代码，Windows 用户请使用上述编译版。</p>
@@ -200,11 +274,66 @@
         document.body.appendChild(helpOverlay);
 
         // 绑定关闭事件
-        const close = () => document.body.removeChild(helpOverlay);
+        const close = () => closeModal(helpOverlay);
         helpOverlay.querySelector('.modal-close').onclick = close;
-        helpOverlay.onclick = (e) => {
-            if (e.target === helpOverlay) close();
-        };
+        setModalOpen(helpOverlay.id, true);
+    }
+
+    // ── 更新检查（以已发布 Release tag 为门禁）──
+    function setupUpdateCheck() {
+        const btn = document.getElementById('checkUpdateBtn');
+        if (!btn) return;
+        btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            const original = btn.textContent;
+            btn.textContent = '检查中...';
+            try {
+                const res = await fetch('/api/check-update');
+                const data = await res.json();
+                if (data && data.ok) {
+                    if (data.hasUpdate) {
+                        showUpdateModal(data);
+                    } else {
+                        showToast('当前已是最新版本', 'success');
+                    }
+                } else {
+                    showToast('检查更新失败，请前往 Release 页面查看最新版本', 'error');
+                }
+            } catch {
+                showToast('检查更新失败，请前往 Release 页面查看最新版本', 'error');
+            } finally {
+                btn.disabled = false;
+                btn.textContent = original;
+            }
+        });
+    }
+
+    function showUpdateModal(data) {
+        const overlay = createModal('', 4000);
+        const notes = (data.notes || '').split('\n').map(line => {
+            if (line.startsWith('### ')) return `<h4 style="margin: 0.8rem 0 0.4rem; color: var(--accent-light);">${escapeHtml(line.slice(4))}</h4>`;
+            if (line.startsWith('- ')) return `<p style="margin: 0.3rem 0; color: var(--text-secondary);">${escapeHtml(line.slice(2))}</p>`;
+            return '';
+        }).join('');
+        overlay.innerHTML = `
+            <div class="modal" style="max-width: 460px;">
+                <div class="modal-header">
+                    <h3 style="margin: 0; font-size: 1.15rem;">发现新版本 v${escapeHtml(data.latestVersion)}</h3>
+                    <button class="modal-close" type="button" aria-label="关闭">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
+                    </button>
+                </div>
+                <div style="margin: 1rem 0;">${notes || '<p style="color: var(--text-secondary);">请前往 Release 页面查看更新内容。</p>'}</div>
+                <div style="display: flex; gap: 10px; justify-content: flex-end;">
+                    <button class="btn btn-secondary update-later" type="button" style="width: auto;">稍后</button>
+                    <a href="${escapeHtml(data.url || 'https://github.com/hcllmsx/videoqptool/releases/latest')}" target="_blank" class="btn btn-primary" style="width: auto; text-decoration: none;">前往下载</a>
+                </div>
+            </div>
+        `;
+        document.body.appendChild(overlay);
+        overlay.querySelector('.modal-close').onclick = () => closeModal(overlay);
+        overlay.querySelector('.update-later').onclick = () => closeModal(overlay);
+        setModalOpen(overlay.id, true);
     }
 
     // ── 上传功能 ─────────────────────────────
@@ -934,8 +1063,7 @@
 
     // ── 关机弹窗 ─────────────────────────
     function showShutdownModal() {
-        const overlay = document.createElement('div');
-        overlay.className = 'modal-overlay';
+        const overlay = createModal();
 
         let countdown = 20;
         let timer = null;
@@ -952,6 +1080,7 @@
         `;
 
         document.body.appendChild(overlay);
+        setModalOpen(overlay.id, true);
 
         const countdownEl = overlay.querySelector('#shutdownCountdown');
         const cancelBtn = overlay.querySelector('#cancelShutdownBtn');
@@ -981,12 +1110,12 @@
                     }
                 })
                 .catch(() => showToast('取消关机请求失败', 'error'));
-            overlay.remove();
+            closeModal(overlay);
         });
 
         closeBtn.addEventListener('click', () => {
             // 仅仅关闭弹窗提示
-            overlay.remove();
+            closeModal(overlay);
         });
     }
 
@@ -1308,11 +1437,7 @@
             const res = await fetch(`/api/output/${taskId}`);
             const data = await res.json();
 
-            const overlay = document.createElement('div');
-            overlay.className = 'modal-overlay';
-            overlay.onclick = (e) => {
-                if (e.target === overlay) overlay.remove();
-            };
+            const overlay = createModal();
 
             const fileListHTML = data.files.map(f => `
                 <div class="file-item">
@@ -1326,7 +1451,7 @@
                 <div class="modal">
                     <div class="modal-header">
                         <span class="modal-title">输出文件 (${data.files.length} 个)</span>
-                        <button class="modal-close" onclick="this.closest('.modal-overlay').remove()">
+                        <button class="modal-close file-modal-close" type="button">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
                         </button>
                     </div>
@@ -1341,6 +1466,8 @@
             `;
 
             document.body.appendChild(overlay);
+            overlay.querySelector('.file-modal-close').onclick = () => closeModal(overlay);
+            setModalOpen(overlay.id, true);
         } catch {
             showToast('获取文件列表失败', 'error');
         }
@@ -1479,9 +1606,7 @@
 
     // ── 通用确认弹窗 ────────────────────────
     function showConfirm(message, onConfirm) {
-        const overlay = document.createElement('div');
-        overlay.className = 'modal-overlay confirm-overlay';
-        overlay.style.zIndex = '3000'; // 置于最顶层
+        const overlay = createModal('confirm-overlay', 3000);
 
         overlay.innerHTML = `
             <div class="modal confirm-modal" style="max-width: 400px; padding: 1.5rem;">
@@ -1503,7 +1628,7 @@
 
         document.body.appendChild(overlay);
 
-        const close = () => overlay.remove();
+        const close = () => closeModal(overlay);
         overlay.querySelector('.cancel-btn').onclick = close;
         overlay.querySelector('.ok-btn').onclick = () => {
             // 播放提交音效
@@ -1514,9 +1639,7 @@
             close();
             onConfirm();
         };
-        overlay.onclick = (e) => {
-            if (e.target === overlay) close();
-        };
+        setModalOpen(overlay.id, true);
     }
 
     // ── 终止所有转换 ────────────────────────

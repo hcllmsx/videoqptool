@@ -107,21 +107,21 @@ function getPresets() {
         'CPU编码-h264-crf28-25fps-medium': {
             videoCodec: 'libx264', audioCodec: 'aac', resolution: 'original',
             framerate: '25', preset: 'medium', quality: 28,
-            hlsSegmentType: 'mpegts', hlsSliceMode: 'time', hlsTime: 10,
+            hlsSegmentType: 'mpegts', hlsSliceMode: 'time', hlsTime: 6,
             hlsSize: 10, videoBitrate: '', audioBitrate: 'original',
             audioSampleRate: 'original'
         },
         'N卡编码-h264-cq30-25fps-p7': {
             videoCodec: 'h264_nvenc', audioCodec: 'aac', resolution: 'original',
             framerate: '25', preset: 'p7', quality: 30,
-            hlsSegmentType: 'mpegts', hlsSliceMode: 'time', hlsTime: 10,
+            hlsSegmentType: 'mpegts', hlsSliceMode: 'time', hlsTime: 6,
             hlsSize: 10, videoBitrate: '', audioBitrate: '128k',
             audioSampleRate: '44100'
         },
         'N卡编码-h264-fmp4-cq30-25fps-p7': {
             videoCodec: 'h264_nvenc', audioCodec: 'aac', resolution: 'original',
             framerate: '25', preset: 'p7', quality: 30,
-            hlsSegmentType: 'fmp4', hlsSliceMode: 'time', hlsTime: 10,
+            hlsSegmentType: 'fmp4', hlsSliceMode: 'time', hlsTime: 6,
             hlsSize: 10, videoBitrate: '', audioBitrate: '128k',
             audioSampleRate: '44100'
         }
@@ -712,7 +712,7 @@ function buildFfmpegArgs(inputPath, outputDir, settings, taskId) {
         audioSampleRate = 'original',
         hlsSegmentType = 'mpegts',
         hlsSliceMode = 'time',
-        hlsTime = 10,
+        hlsTime = 6,
         hlsSize = 10,
         quality = 23,
         preset = 'medium',
@@ -722,7 +722,7 @@ function buildFfmpegArgs(inputPath, outputDir, settings, taskId) {
 
     // 参数范围校验：只读取 quality
     const safeQuality = Math.max(15, Math.min(35, parseInt(quality) || 23));
-    const safeHlsTime = Math.max(2, Math.min(30, parseInt(hlsTime) || 10));
+    const safeHlsTime = Math.max(2, Math.min(30, parseInt(hlsTime) || 6));
     const safeHlsSize = Math.max(1, Math.min(50, parseInt(hlsSize) || 10));
 
     // 分片命名前缀：用户指定（至少4字符） > 任务ID（关联溯源）
@@ -912,12 +912,21 @@ app.get('/api/version', (req, res) => {
     res.json({ version: APP_VERSION });
 });
 
+// 基础更新检查：以已发布 Release tag 为门禁
+app.get('/api/check-update', async (req, res) => {
+    try {
+        res.json(await require('./update-check').checkUpdate());
+    } catch (e) {
+        res.json({ ok: false, error: -1, localVersion: APP_VERSION });
+    }
+});
+
 const server = app.listen(PORT, () => {
     // 设置命令行窗口标题
     process.title = 'VideoQPTool';
     try { process.stdout.write(`\x1b]0;VideoQPTool v${APP_VERSION}\x07`); } catch (e) { }
 
-    const title = `VideoQPTool v${APP_VERSION} - 视频转HLS工具`;
+    const title = `视频切片工具 v${APP_VERSION} - 视频转HLS工具`;
     // 计算显示宽度（中文字符占2列）
     let tw = 0;
     for (const ch of title) tw += (ch.charCodeAt(0) > 0x7F ? 2 : 1);

@@ -1,4 +1,5 @@
-name: Build and Release
+# 由 hcllmsx-dev-habits skill 生成 · 发布方案：形态 #1（单公开仓 + Assets 直发 + Actions + —）
+name: Release
 
 on:
   push:
@@ -9,30 +10,48 @@ permissions:
   contents: write
 
 jobs:
-  build-and-release:
+  release:
     runs-on: windows-latest
     steps:
-      - name: Checkout code
-        uses: actions/checkout@v4
+      - name: Checkout
+        uses: actions/checkout@v7
 
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
+      - name: Setup Node
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: 22
 
       - name: Install dependencies
-        run: npm install
+        run: npm ci
 
-      - name: Build project
+      - name: Build
         run: npm run build
 
-      - name: Create Release
-        id: create_release
-        uses: softprops/action-gh-release@v2
+      - name: Extract version and release notes
+        id: notes
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $ver = (Get-Content -Path (Join-Path $PWD 'VERSION') -Raw).Trim()
+          $tagVer = $env:TAG -replace '^v', ''
+          if ($ver -ne $tagVer) { throw "VERSION ($ver) 与 tag ($env:TAG) 不一致" }
+          $changelog = Get-Content -Path (Join-Path $PWD 'CHANGELOG.md') -Raw -Encoding UTF8
+          $esc = [regex]::Escape($ver)
+          $pattern = '(?ms)^##\s+\[?v?' + $esc + '\]?.*?\r?\n(.*?)(?=^##\s+|\Z)'
+          if ($changelog -match $pattern) { $notes = $matches[1].Trim() } else { throw "CHANGELOG.md 中未找到 ## v$ver" }
+          $finalNotes = (@('### 更新内容', '', $notes.Trim()) -join [Environment]::NewLine)
+          [System.IO.File]::WriteAllText((Join-Path $PWD 'release_notes.txt'), $finalNotes, (New-Object System.Text.UTF8Encoding $false))
+          Add-Content -Path $env:GITHUB_OUTPUT -Value "version=$ver"
+
+      - name: Create GitHub Release and upload
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ github.ref_name }}
-          name: Release ${{ github.ref_name }}
+          name: 视频切片工具 v${{ steps.notes.outputs.version }}
+          body_path: release_notes.txt
+          generate_release_notes: false
           draft: false
           prerelease: false
-          files: ./dist/VideoQPTool-*.exe
+          files: .output/*.exe
           fail_on_unmatched_files: true

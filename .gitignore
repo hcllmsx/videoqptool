@@ -3,9 +3,19 @@ node_modules/
 
 # 构建产物（npm run build 生成，勿提交）
 dist-electron/
+.output/
+
+# 临时目录与开发菜单脚本
+.temp/
+1-run_menu.bat
+1-run_menu.command
+build_menu.ps1
 
 # 运行时生成的数据
 output/
 uploads/
 logs_*/
 presets.json
+
+**/.DS_Store
+.workbuddy/

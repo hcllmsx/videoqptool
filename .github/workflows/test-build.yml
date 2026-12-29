@@ -55,6 +55,8 @@ jobs:
             .output/*.sha256
           retention-days: 7
           overwrite: true
+          include-hidden-files: true
+          if-no-files-found: error
 
       - name: Stage sample to object storage
         if: inputs.upload_to_bucket
